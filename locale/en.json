@@ -1,0 +1,7 @@
+{
+	"meta": {
+		"title": "Plugin Radar",
+		"description": "One pane for your own plugins, pending updates and ecosystem trends. Open 插件雷达 / Plugin Radar in the sidebar: My plugins lists stars, issues, latest release and market-page giscus comments per repository; Installed compares npm-latest or the pinned git commit with the repo HEAD and flags updates; Ecosystem shows listings added in the last 7 days, star leaders and download leaders. Reports are cached for six hours and the Refresh button re-crawls; the plugin_radar tool returns the same digest in chat. Sources are GitHub, npm registry and the awesome-dsh-plugin catalog (local market cache first). Without GITHUB_TOKEN each hour allows 60 requests and some fields may degrade; turning the plugin off only removes the sidebar entry."
+	},
+	"panel": "Plugin Radar"
+}

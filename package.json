@@ -1,0 +1,40 @@
+{
+	"name": "dsh-plugin-radar",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "One-pane daily radar for DSH plugins: your own plugins' stars, releases and market comments, pending updates for installed plugins, and ecosystem trends",
+	"license": "MIT",
+	"keywords": [
+		"dsh",
+		"deepseek-harness",
+		"dsh-plugin",
+		"dashboard",
+		"github"
+	],
+	"exports": {
+		".": "./index.js",
+		"./client": "./client.js",
+		"./locale/*.json": "./locale/*.json",
+		"./icon": "./icon.svg"
+	},
+	"files": [
+		"index.js",
+		"client.js",
+		"cordis.patch.yml",
+		"locale/*.json",
+		"icon.svg",
+		"README.md",
+		"LICENSE"
+	],
+	"dsh": {
+		"bundle": {
+			"patch": "./cordis.patch.yml"
+		},
+		"client": {
+			"platform": "web",
+			"immediately": true,
+			"inject": []
+		}
+	}
+}

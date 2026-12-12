@@ -1,0 +1,740 @@
+/**
+ * Plugin Radar — daily, single-window intelligence for DSH plugins.
+ *
+ * Gathers for one profile:
+ *  - my own plugins: GitHub stars/issues/latest release + giscus comments (all DSH market comments live there)
+ *  - installed plugins: updatable? (npm dist-tag or pinned git sha vs repo HEAD)
+ *  - ecosystem trends: newest catalog entries, star leaders, download leaders
+ *
+ * Every remote call is best-effort: one dead source degrades a row, never the report.
+ */
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { homedir } from "node:os";
+
+const NS = "plugin-radar";
+const HOME = homedir();
+const STATE_DIR = path.join(HOME, ".dsh", "plugin-radar");
+const CACHE_FILE = path.join(STATE_DIR, "cache.json");
+const STATE_FILE = path.join(STATE_DIR, "state.json");
+const CATALOG_DIR = path.join(HOME, ".dsh", "dsh-market", "catalog-served", "v1");
+const UA = "dsh-plugin-radar";
+const GISCUS_REPO = "awesome-dsh-plugin/awesome-dsh-plugin";
+const GISCUS_API = "https://giscus.app/api/discussions";
+const CATALOG_URLS = [
+	"https://awesome-dsh-plugin.com/plugins.json",
+	"https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json",
+];
+
+/* ------------------------------------------------------------------ config */
+
+function readConfig(input) {
+	const raw = input && typeof input === "object" ? input : {};
+	const extra = Array.isArray(raw.extraPlugins) ? raw.extraPlugins.filter((x) => typeof x === "string" && x.trim()) : [];
+	const token = String(raw.githubToken || process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "").trim();
+	return {
+		refreshHours: clamp(Number(raw.refreshHours) || 6, 1, 72),
+		trendDays: clamp(Number(raw.trendDays) || 7, 1, 90),
+		trendCount: clamp(Number(raw.trendCount) || 10, 3, 30),
+		timeoutMs: clamp(Number(raw.timeoutMs) || 12000, 3000, 60000),
+		githubToken: token,
+		extraPlugins: extra,
+		profileDir: raw.profileDir || process.env.DSH_PROFILE_DIR || path.join(HOME, ".dsh", "profiles", "desktop"),
+	};
+}
+
+function clamp(value, min, max) {
+	return Math.min(max, Math.max(min, value));
+}
+
+/* -------------------------------------------------------------------- http */
+
+async function httpJson(url, options = {}) {
+	const { timeout = 12000, headers = {}, method = "GET", body } = options;
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeout);
+	try {
+		const response = await fetch(url, {
+			method,
+			body,
+			signal: controller.signal,
+			headers: {
+				"user-agent": UA,
+				accept: "application/json, text/plain, */*",
+				...(method === "GET" ? {} : { "content-type": "application/json" }),
+				...headers,
+			},
+		});
+		if (!response.ok) {
+			const error = new Error(`HTTP ${response.status} ${new URL(url).pathname}`);
+			error.status = response.status;
+			throw error;
+		}
+		return await response.json();
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+function ghHeaders(settings) {
+	const headers = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" };
+	if (settings.githubToken) headers.authorization = `Bearer ${settings.githubToken}`;
+	return headers;
+}
+
+async function gh(settings, route) {
+	return httpJson(`https://api.github.com${route}`, { timeout: settings.timeoutMs, headers: ghHeaders(settings) });
+}
+
+async function ghOptional(settings, route) {
+	try {
+		return await gh(settings, route);
+	} catch {
+		return null;
+	}
+}
+
+/* --------------------------------------------------------------------- npm */
+
+async function npmLatest(settings, name) {
+	try {
+		const data = await httpJson(`https://registry.npmjs.org/${encodeURIComponent(name).replace("%2F", "%2f")}/latest`, {
+			timeout: settings.timeoutMs,
+		});
+		return { version: String(data.version || ""), at: data?.time || null, url: `https://www.npmjs.com/package/${name}` };
+	} catch {
+		return null;
+	}
+}
+
+async function npmDownloads(settings, name) {
+	try {
+		const data = await httpJson(`https://api.npmjs.org/downloads/point/last-month/${name}`, { timeout: settings.timeoutMs });
+		return Number(data.downloads) || 0;
+	} catch {
+		return null;
+	}
+}
+
+/* ----------------------------------------------------------------- catalog */
+
+let catalogMemo = { at: 0, value: null };
+
+async function loadCatalog(settings) {
+	const fresh = Date.now() - catalogMemo.at < 30 * 60 * 1000;
+	if (catalogMemo.value && fresh) return catalogMemo.value;
+
+	const local = await readLocalCatalog();
+	if (local) {
+		catalogMemo = { at: Date.now(), value: local };
+		return local;
+	}
+
+	for (const url of CATALOG_URLS) {
+		try {
+			const data = await httpJson(url, { timeout: Math.max(settings.timeoutMs, 20000) });
+			const plugins = normalizeCatalog(data);
+			if (plugins.length) {
+				const value = { plugins, updatedAt: data?.updated || data?.generatedAt || null, source: url };
+				catalogMemo = { at: Date.now(), value };
+				return value;
+			}
+		} catch {
+			/* try the next mirror */
+		}
+	}
+	return { plugins: [], updatedAt: null, source: null };
+}
+
+async function readLocalCatalog() {
+	let names;
+	try {
+		names = await fsp.readdir(CATALOG_DIR);
+	} catch {
+		return null;
+	}
+	const files = [];
+	for (const name of names) {
+		if (!name.endsWith(".json")) continue;
+		const full = path.join(CATALOG_DIR, name);
+		try {
+			const stat = await fsp.stat(full);
+			files.push({ full, mtime: stat.mtimeMs, size: stat.size });
+		} catch {
+			/* unreadable entry */
+		}
+	}
+	files.sort((a, b) => b.mtime - a.mtime);
+	for (const file of files.slice(0, 3)) {
+		try {
+			const raw = JSON.parse(await fsp.readFile(file.full, "utf8"));
+			const plugins = normalizeCatalog(raw);
+			if (plugins.length) {
+				return {
+					plugins,
+					updatedAt: raw?.modified || new Date(file.mtime).toISOString(),
+					source: `market-cache:${path.basename(file.full)}`,
+				};
+			}
+		} catch {
+			/* try the next cache file */
+		}
+	}
+	return null;
+}
+
+function normalizeCatalog(raw) {
+	const data = raw && raw.data && typeof raw.data === "object" ? raw.data : raw;
+	const list = Array.isArray(data?.plugins) ? data.plugins : Array.isArray(data) ? data : [];
+	return list
+		.filter((item) => item && typeof item === "object" && (item.owner || item.name))
+		.map((item) => {
+			const url = String(item.url || item.page || "");
+			const slug = url.replace(/^https?:\/\/github\.com\//i, "").replace(/\/+$/, "");
+			const owner = String(item.owner || slug.split("/")[0] || "");
+			const name = String(item.name || slug.split("/")[1] || "");
+			const desc = item.description;
+			return {
+				name,
+				owner,
+				repo: owner && name ? `${owner}/${name}` : String(item.repo || ""),
+				url: slug ? `https://github.com/${slug}` : url,
+				page: String(item.page || ""),
+				npm: item.npm ? String(item.npm) : "",
+				version: item.version ? String(item.version) : "",
+				stars: Number(item.stars) || 0,
+				downloads: Number(item.downloads) || 0,
+				added: item.added ? String(item.added) : "",
+				summary: typeof desc === "string" ? desc : String(desc?.zh || desc?.en || ""),
+			};
+		});
+}
+
+function catalogIndex(catalog) {
+	const byRepo = new Map();
+	const byNpm = new Map();
+	for (const item of catalog.plugins) {
+		if (item.repo) byRepo.set(item.repo.toLowerCase(), item);
+		if (item.npm) byNpm.set(item.npm.toLowerCase(), item);
+	}
+	return { byRepo, byNpm };
+}
+
+/* ---------------------------------------------------------------- comments */
+
+function plainText(html) {
+	return String(html || "")
+		.replace(/<[^>]+>/g, " ")
+		.replace(/&quot;/g, '"')
+		.replace(/&#39;/g, "'")
+		.replace(/&lt;/g, "<")
+		.replace(/&gt;/g, ">")
+		.replace(/&amp;/g, "&")
+		.replace(/&nbsp;/g, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+async function comments(settings, repo) {
+	const slug = String(repo || "").toLowerCase();
+	if (!slug) return null;
+	const fallback = `https://github.com/${GISCUS_REPO}/discussions?discussions_q=${encodeURIComponent(`plugin:${slug}`)}`;
+	const url = `${GISCUS_API}?repo=${encodeURIComponent(GISCUS_REPO)}&term=${encodeURIComponent(`plugin:${slug}`)}`;
+	try {
+		const data = await httpJson(url, { timeout: settings.timeoutMs });
+		const discussion = data?.discussion;
+		if (!discussion) return { count: 0, replies: 0, exists: false, url: fallback, latest: [] };
+		const nodes = Array.isArray(discussion.comments) ? discussion.comments : [];
+		const latest = nodes
+			.slice()
+			.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+			.slice(0, 3)
+			.map((node) => ({
+				author: node?.author?.login || "ghost",
+				body: plainText(node?.bodyHTML).slice(0, 180),
+				at: node?.createdAt || "",
+				url: node?.url || "",
+				replies: Number(node?.replyCount) || 0,
+			}));
+		return {
+			count: Number(discussion.totalCommentCount) || nodes.length,
+			replies: Number(discussion.totalReplyCount) || 0,
+			exists: true,
+			url: discussion.url || fallback,
+			latest,
+		};
+	} catch (error) {
+		// giscus answers 404 until someone writes the first comment: that is "no discussion", not a failure.
+		if (error?.status === 404) return { count: 0, replies: 0, exists: false, url: fallback, latest: [] };
+		return null;
+	}
+}
+
+/* --------------------------------------------------------------- installed */
+
+function parseGitSpec(spec) {
+	let value = String(spec || "").trim();
+	let ref = "";
+	const hash = value.indexOf("#");
+	if (hash >= 0) {
+		ref = value.slice(hash + 1);
+		value = value.slice(0, hash);
+	}
+	value = value
+		.replace(/^github:/i, "")
+		.replace(/^git\+/, "")
+		.replace(/^https?:\/\/(www\.)?github\.com\//i, "")
+		.replace(/\.git$/i, "")
+		.replace(/^git@github\.com:/i, "");
+	const match = /^([\w.-]+)\/([\w.-]+)$/.exec(value);
+	return match ? { owner: match[1], repo: match[2], ref: ref.trim(), slug: `${match[1]}/${match[2]}` } : null;
+}
+
+function compareVersions(a, b) {
+	const pa = String(a || "0").replace(/^v/, "").split(/[.+-]/).map((x) => Number.parseInt(x, 10) || 0);
+	const pb = String(b || "0").replace(/^v/, "").split(/[.+-]/).map((x) => Number.parseInt(x, 10) || 0);
+	for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+		const diff = (pa[i] || 0) - (pb[i] || 0);
+		if (diff !== 0) return diff > 0 ? 1 : -1;
+	}
+	return 0;
+}
+
+async function readProfile(settings) {
+	const dir = settings.profileDir;
+	const pkg = JSON.parse(await fsp.readFile(path.join(dir, "package.json"), "utf8"));
+	const deps = pkg?.dependencies && typeof pkg.dependencies === "object" ? pkg.dependencies : {};
+	const enabled = new Set(Array.isArray(pkg?.dsh?.profile?.bundles) ? pkg.dsh.profile.bundles : []);
+	const plugins = [];
+	for (const [name, spec] of Object.entries(deps)) {
+		if (name.startsWith("@deepseek-ai/")) continue;
+		const raw = String(spec);
+		const git = /^(github:|git\+|git@)/i.test(raw) ? parseGitSpec(raw) : null;
+		const kind = git ? "git" : /^[~^<>=*\d]|^latest$/i.test(raw) ? "npm" : "local";
+		let installedVersion = null;
+		try {
+			const manifest = path.join(dir, "node_modules", ...name.split("/"), "package.json");
+			installedVersion = String(JSON.parse(await fsp.readFile(manifest, "utf8")).version || "") || null;
+		} catch {
+			/* not resolvable — still list the row */
+		}
+		plugins.push({ name, spec: raw, kind, git, installedVersion, enabled: enabled.has(name) });
+	}
+	return { name: path.basename(dir), dir, total: Object.keys(deps).length, plugins };
+}
+
+async function describeInstalled(settings, profile) {
+	return Promise.all(
+		profile.plugins.map(async (plugin) => {
+			const row = {
+				name: plugin.name,
+				version: plugin.installedVersion,
+				spec: plugin.spec,
+				kind: plugin.kind,
+				enabled: plugin.enabled,
+				latest: null,
+				updatable: null,
+				url: null,
+				downloads: null,
+				note: "",
+			};
+			if (plugin.kind === "npm") {
+				const latest = await npmLatest(settings, plugin.name);
+				row.latest = latest?.version || null;
+				row.url = latest?.url || null;
+				row.downloads = await npmDownloads(settings, plugin.name);
+				row.updatable = Boolean(row.latest && plugin.installedVersion && compareVersions(row.latest, plugin.installedVersion) > 0);
+				return row;
+			}
+			if (plugin.kind === "git" && plugin.git) {
+				row.url = `https://github.com/${plugin.git.slug}`;
+				const info = await ghOptional(settings, `/repos/${plugin.git.slug}`);
+				if (info) {
+					row.stars = Number(info.stargazers_count) || 0;
+					row.pushedAt = info.pushed_at || null;
+				}
+				const head = await ghOptional(settings, `/repos/${plugin.git.slug}/commits/HEAD`);
+				const headSha = head?.sha ? String(head.sha) : null;
+				row.headSha = headSha;
+				if (headSha && plugin.git.ref) {
+					const pinned = plugin.git.ref.toLowerCase();
+					row.updatable = !(headSha.toLowerCase().startsWith(pinned) || pinned.startsWith(headSha.toLowerCase()));
+					row.note = row.updatable ? "origin/HEAD 已前进" : "已是最新提交";
+				} else {
+					row.note = "未固定提交，无法判断";
+				}
+				return row;
+			}
+			row.note = "本地路径或未发布源";
+			return row;
+		}),
+	);
+}
+
+/* ------------------------------------------------------------------- mine */
+
+async function describeMine(settings, profile, catalog, index, seen) {
+	const mine = [];
+	for (const plugin of profile.plugins) {
+		if (plugin.kind !== "git" || !plugin.git) continue;
+		mine.push(await mineEntry(settings, `${plugin.git.slug}`, plugin, catalog, index, seen));
+	}
+	for (const extra of settings.extraPlugins) {
+		if (profile.plugins.some((p) => p.git && p.git.slug.toLowerCase() === extra.toLowerCase())) continue;
+		if (/^npm:/i.test(extra)) {
+			mine.push(await mineEntry(settings, null, { name: extra.slice(4), spec: extra, kind: "npm", npm: extra.slice(4) }, catalog, index, seen));
+			continue;
+		}
+		if (parseGitSpec(extra)) mine.push(await mineEntry(settings, extra, null, catalog, index, seen));
+	}
+	return mine;
+}
+
+async function mineEntry(settings, slugOverride, plugin, catalog, index, seen) {
+	const git = plugin?.git || (slugOverride ? parseGitSpec(slugOverride) : null);
+	const npmName = plugin?.npm || (plugin?.kind === "npm" ? plugin.name : "");
+	const entry = {
+		name: plugin?.name || (npmName ? npmName : git ? `${git.owner}/${git.repo}` : "unknown"),
+		repo: git ? git.slug : "",
+		url: git ? `https://github.com/${git.slug}` : "",
+		version: plugin?.installedVersion || null,
+		npm: npmName || "",
+		stars: 0,
+		openIssues: 0,
+		downloads: null,
+		description: "",
+		release: null,
+		comments: null,
+		newComments: 0,
+		catalog: null,
+	};
+
+	if (git) {
+		const [info, release, talk] = await Promise.all([
+			ghOptional(settings, `/repos/${git.slug}`),
+			ghOptional(settings, `/repos/${git.slug}/releases?per_page=1`),
+			comments(settings, git.slug),
+		]);
+		if (info) {
+			entry.stars = Number(info.stargazers_count) || 0;
+			entry.openIssues = Number(info.open_issues_count) || 0;
+			entry.description = String(info.description || "");
+			entry.url = info.html_url || entry.url;
+			entry.homepage = info.homepage || "";
+			entry.pushedAt = info.pushed_at || null;
+		}
+		const first = Array.isArray(release) ? release[0] : null;
+		if (first) {
+			entry.release = {
+				tag: String(first.tag_name || ""),
+				at: first.published_at || first.created_at || "",
+				url: first.html_url || "",
+				notes: plainText(first.body).slice(0, 400),
+			};
+		}
+		entry.comments = talk;
+		const catalogRow = index.byRepo.get(git.slug.toLowerCase());
+		if (catalogRow) entry.catalog = catalogRow;
+		if (!npmName && catalogRow?.npm) {
+			entry.npm = catalogRow.npm;
+		}
+	}
+
+	if (entry.npm) {
+		const [latest, downloads] = await Promise.all([npmLatest(settings, entry.npm), npmDownloads(settings, entry.npm)]);
+		entry.latest = latest?.version || null;
+		entry.downloads = downloads;
+		if (!entry.catalog) entry.catalog = index.byNpm.get(entry.npm.toLowerCase()) || null;
+	}
+
+	if (entry.comments) {
+		const previous = Number(seen[entry.repo] ?? Number.NaN);
+		entry.newComments = Number.isFinite(previous) ? Math.max(0, entry.comments.count - previous) : 0;
+	}
+	const catalogRow = entry.catalog;
+	if (catalogRow) {
+		entry.catalog = {
+			stars: catalogRow.stars,
+			downloads: catalogRow.downloads,
+			added: catalogRow.added,
+			page: catalogRow.page,
+			url: catalogRow.url,
+		};
+	}
+	return entry;
+}
+
+/* ------------------------------------------------------------------ trends */
+
+function buildTrend(settings, catalog) {
+	const cutoff = new Date(Date.now() - settings.trendDays * 86400000).toISOString().slice(0, 10);
+	const withDate = catalog.plugins.filter((item) => item.added);
+	const fresh = withDate
+		.filter((item) => item.added.slice(0, 10) >= cutoff)
+		.sort((a, b) => b.stars - a.stars || String(b.added).localeCompare(String(a.added)))
+		.slice(0, settings.trendCount);
+	const stars = catalog.plugins
+		.slice()
+		.sort((a, b) => b.stars - a.stars)
+		.slice(0, settings.trendCount);
+	const downloads = catalog.plugins
+		.filter((item) => item.downloads > 0)
+		.slice()
+		.sort((a, b) => b.downloads - a.downloads)
+		.slice(0, settings.trendCount);
+	const shape = (item) => ({
+		name: item.name || item.repo,
+		repo: item.repo,
+		url: item.url,
+		page: item.page,
+		npm: item.npm,
+		stars: item.stars,
+		downloads: item.downloads,
+		added: item.added,
+		summary: item.summary.slice(0, 140),
+	});
+	return {
+		days: settings.trendDays,
+		totalPlugins: catalog.plugins.length,
+		catalogUpdatedAt: catalog.updatedAt,
+		catalogSource: catalog.source,
+		addedCount: withDate.filter((item) => item.added.slice(0, 10) >= cutoff).length,
+		added: fresh.map(shape),
+		stars: stars.map(shape),
+		downloads: downloads.map(shape),
+	};
+}
+
+/* --------------------------------------------------------------- gathering */
+
+async function collect(settings) {
+	const [catalog, profile] = await Promise.all([loadCatalog(settings), readProfile(settings)]);
+	const index = catalogIndex(catalog);
+	const previous = await readState();
+	const seen = previous.seen && typeof previous.seen === "object" ? previous.seen : {};
+	const [installed, mine] = await Promise.all([
+		describeInstalled(settings, profile),
+		describeMine(settings, profile, catalog, index, seen),
+	]);
+	const trend = buildTrend(settings, catalog);
+	const updates = installed.filter((row) => row.updatable === true);
+	const nextSeen = { ...seen };
+	for (const entry of mine) {
+		if (entry.comments && entry.repo) nextSeen[entry.repo] = entry.comments.count;
+	}
+	await writeJson(STATE_FILE, { seen: nextSeen, updatedAt: new Date().toISOString() });
+	return {
+		schema: 1,
+		generatedAt: new Date().toISOString(),
+		profile: { name: profile.name, pluginsTotal: profile.total, userPlugins: profile.plugins.length, updatable: updates.length },
+		changes: {
+			updatesAvailable: updates.length,
+			newComments: mine.reduce((sum, entry) => sum + (entry.newComments || 0), 0),
+			newPluginsInCatalog: trend.addedCount,
+		},
+		mine,
+		installed,
+		trend,
+		sources: { catalog: catalog.source, catalogUpdatedAt: catalog.updatedAt, githubToken: Boolean(settings.githubToken) },
+	};
+}
+
+async function readJson(file) {
+	try {
+		return JSON.parse(await fsp.readFile(file, "utf8"));
+	} catch {
+		return null;
+	}
+}
+
+async function writeJson(file, value) {
+	await fsp.mkdir(path.dirname(file), { recursive: true });
+	await fsp.writeFile(file, JSON.stringify(value), "utf8");
+}
+
+async function readState() {
+	return (await readJson(STATE_FILE)) || { seen: {} };
+}
+
+function isFresh(report, settings) {
+	const at = Date.parse(report?.generatedAt || "");
+	if (!Number.isFinite(at)) return false;
+	return Date.now() - at < settings.refreshHours * 3600000;
+}
+
+function createService(settings) {
+	let inflight = null;
+	let memory = null;
+
+	async function summary({ force = false } = {}) {
+		const cached = memory || (await readJson(CACHE_FILE));
+		if (!force && cached && isFresh(cached, settings)) {
+			memory = cached;
+			return cached;
+		}
+		if (inflight) return inflight;
+		inflight = (async () => {
+			try {
+				const report = await collect(settings);
+				memory = report;
+				await writeJson(CACHE_FILE, report);
+				return report;
+			} catch (error) {
+				if (cached) {
+					memory = { ...cached, stale: true, error: String((error && error.message) || error) };
+					return memory;
+				}
+				throw error;
+			} finally {
+				inflight = null;
+			}
+		})();
+		return inflight;
+	}
+
+	return { summary, cached: () => memory };
+}
+
+/* ------------------------------------------------------------------ digest */
+
+function digest(report, limit = 5) {
+	const lines = [];
+	const short = (text, size) => (String(text || "").length > size ? `${String(text).slice(0, size)}…` : String(text || ""));
+	lines.push(`# 插件雷达 · ${new Date(report.generatedAt).toLocaleString("zh-CN")}`);
+	lines.push("");
+	lines.push(
+		`概览：我的插件 ${report.mine.length} 个，已安装用户插件 ${report.profile.userPlugins} 个，可更新 ${report.changes.updatesAvailable} 个；新评论 ${report.changes.newComments} 条；近 ${report.trend.days} 天新增插件 ${report.trend.addedCount} 个。`,
+	);
+	lines.push("");
+	lines.push("## 我的插件");
+	if (!report.mine.length) lines.push("- 未发现 github: 来源的自有插件，可在 config.extraPlugins 中补充。");
+	for (const entry of report.mine.slice(0, limit)) {
+		const hasDownloads = entry.downloads !== null && entry.downloads !== undefined;
+		const head = `- **${entry.name}** ⭐ ${entry.stars} · issue ${entry.openIssues}${hasDownloads ? ` · 月下载 ${entry.downloads}` : ""}`;
+		const bits = [];
+		if (entry.latest) bits.push(`npm ${entry.latest}`);
+		if (entry.release?.tag) bits.push(`release ${entry.release.tag}`);
+		if (entry.comments) bits.push(entry.comments.exists ? `评论 ${entry.comments.count} 条（新 ${entry.newComments}）` : "评论 0 条（暂无讨论）");
+		lines.push(`${head}${bits.length ? ` — ${bits.join(" · ")}` : ""}`);
+		const last = entry.comments?.latest?.[0];
+		if (last) lines.push(`  - 最新评论 @${last.author}（${last.at.slice(0, 10)}）：${short(last.body, 120)}`);
+	}
+	lines.push("");
+	lines.push("## 已安装插件更新");
+	const updates = report.installed.filter((row) => row.updatable === true);
+	if (!updates.length) lines.push("- 全部是最新版。");
+	for (const row of updates) lines.push(`- **${row.name}** ${row.version || "?"} → ${row.latest || row.headSha?.slice(0, 7) || "?"}${row.url ? `（${row.url}）` : ""}`);
+	lines.push("");
+	lines.push(`## 生态趋势（近 ${report.trend.days} 天）`);
+	for (const item of report.trend.added.slice(0, limit)) lines.push(`- 新上架 ${item.repo} ⭐ ${item.stars} — ${short(item.summary, 90)}`);
+	lines.push(`- 星标榜首：${report.trend.stars.slice(0, 5).map((item) => `${item.repo}(⭐${item.stars})`).join("、")}`);
+	lines.push(`- 下载榜首：${report.trend.downloads.slice(0, 5).map((item) => `${item.npm || item.repo}(${item.downloads})`).join("、")}`);
+	return lines.join("\n");
+}
+
+/* -------------------------------------------------------------------- wire */
+
+export const inject = ["tools"];
+
+function jsonResponse(value, status = 200) {
+	return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+}
+
+export function apply(ctx, config) {
+	const settings = readConfig(config);
+	const service = createService(settings);
+
+	ctx.effect(() => {
+		let stopped = false;
+		const disposers = [];
+		let registered = false;
+		const registerRoutes = () => {
+			if (registered || stopped) return true;
+			let connection;
+			try {
+				connection = ctx.get("connection");
+			} catch {
+				connection = undefined;
+			}
+			if (!connection?.fetch?.register) return false;
+			disposers.push(
+				connection.fetch.register({
+					path: "/api/plugin-radar/summary",
+					methods: ["GET"],
+					requestBody: "buffered",
+					fetch: async () => {
+						try {
+							return jsonResponse(await service.summary());
+						} catch (error) {
+							return jsonResponse({ ok: false, error: String((error && error.message) || error) }, 500);
+						}
+					},
+				}),
+			);
+			disposers.push(
+				connection.fetch.register({
+					path: "/api/plugin-radar/refresh",
+					methods: ["POST"],
+					requestBody: "buffered",
+					fetch: async () => {
+						try {
+							return jsonResponse(await service.summary({ force: true }));
+						} catch (error) {
+							return jsonResponse({ ok: false, error: String((error && error.message) || error) }, 500);
+						}
+					},
+				}),
+			);
+			registered = true;
+			return true;
+		};
+		if (!registerRoutes()) {
+			ctx.logger?.info?.("[plugin-radar] waiting for the connection service to register /api/plugin-radar/* routes");
+			const unsubscribe = ctx.on?.("internal/service", () => registerRoutes());
+			if (typeof unsubscribe === "function") disposers.push(unsubscribe);
+			let attempts = 0;
+			const timer = setInterval(() => {
+				attempts += 1;
+				if (registerRoutes() || attempts > 120) clearInterval(timer);
+			}, 500);
+			if (timer.unref) timer.unref();
+			disposers.push(() => clearInterval(timer));
+		}
+		return () => {
+			stopped = true;
+			const pending = disposers.splice(0);
+			return Promise.allSettled(pending.map((dispose) => (typeof dispose === "function" ? dispose() : dispose)));
+		};
+	}, "plugin-radar /api routes");
+
+	ctx.effect(() =>
+		ctx.tools.register({
+			name: "plugin_radar",
+			description:
+				"Daily intelligence for DSH plugins in one place: my own plugins (stars, issues, latest release, giscus comments on the market site), installed plugins that have updates, and ecosystem trends (new catalog entries, star/download leaders). Use it when the user asks about their plugin's downloads/comments, whether an installed plugin is outdated, or what is new in the DSH plugin ecosystem.",
+			parameters: {
+				type: "object",
+				additionalProperties: false,
+				properties: {
+					refresh: { type: "boolean", description: "Force a fresh crawl instead of using the cached report (default false)." },
+					limit: { type: "number", description: "How many rows per section to show (default 5, max 20)." },
+				},
+			},
+			output: {
+				schema: { type: "object", additionalProperties: false, properties: { ok: { type: "boolean" }, text: { type: "string" } }, required: ["ok", "text"] },
+				render: (_args, value) => [{ type: "text", text: String(value?.text || "") }],
+			},
+			timeoutMs: 180000,
+			async execute(args) {
+				try {
+					const report = await service.summary({ force: args?.refresh === true });
+					const limit = clamp(Number(args?.limit) || 5, 1, 20);
+					return { ok: true, text: digest(report, limit) };
+				} catch (error) {
+					return { ok: false, text: `插件雷达抓取失败：${String((error && error.message) || error)}` };
+				}
+			},
+		}),
+	);
+}
