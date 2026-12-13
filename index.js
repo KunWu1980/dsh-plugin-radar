@@ -301,6 +301,13 @@ function compareVersions(a, b) {
 	return 0;
 }
 
+// package.json 里的 repository 字段 → owner/repo；npm 包常写成 git+https://… 或 github:owner/repo
+function repoFromManifest(manifest) {
+	const field = manifest?.repository;
+	const url = typeof field === "string" ? field : field?.url;
+	return url ? parseGitSpec(url)?.slug || null : null;
+}
+
 async function readProfile(settings) {
 	const dir = settings.profileDir;
 	const pkg = JSON.parse(await fsp.readFile(path.join(dir, "package.json"), "utf8"));
@@ -313,13 +320,17 @@ async function readProfile(settings) {
 		const git = /^(github:|git\+|git@)/i.test(raw) ? parseGitSpec(raw) : null;
 		const kind = git ? "git" : /^[~^<>=*\d]|^latest$/i.test(raw) ? "npm" : "local";
 		let installedVersion = null;
+		let repoSlug = null;
 		try {
 			const manifest = path.join(dir, "node_modules", ...name.split("/"), "package.json");
-			installedVersion = String(JSON.parse(await fsp.readFile(manifest, "utf8")).version || "") || null;
+			const parsed = JSON.parse(await fsp.readFile(manifest, "utf8"));
+			installedVersion = String(parsed.version || "") || null;
+			// 本地 link: 装的插件没有 github: 规格，只能从它自己的 package.json 找回仓库
+			if (!git) repoSlug = repoFromManifest(parsed);
 		} catch {
 			/* not resolvable — still list the row */
 		}
-		plugins.push({ name, spec: raw, kind, git, installedVersion, enabled: enabled.has(name) });
+		plugins.push({ name, spec: raw, kind, git, repoSlug, installedVersion, enabled: enabled.has(name) });
 	}
 	return { name: path.basename(dir), dir, total: Object.keys(deps).length, plugins };
 }
@@ -367,6 +378,10 @@ async function describeInstalled(settings, profile) {
 				return row;
 			}
 			row.note = "本地路径或未发布源";
+			if (plugin.repoSlug) {
+				row.url = `https://github.com/${plugin.repoSlug}`;
+				row.note = `本地链接 → ${plugin.repoSlug}`;
+			}
 			return row;
 		}),
 	);
@@ -376,17 +391,28 @@ async function describeInstalled(settings, profile) {
 
 async function describeMine(settings, profile, catalog, index, seen) {
 	const mine = [];
+	const added = new Set();
+	// 账号从 github: 规格里推：同一 owner 的仓库才算「我的」，避免把 fork 来的别人的插件算进来
+	const owners = new Set();
+	for (const plugin of profile.plugins) if (plugin.git) owners.add(plugin.git.owner.toLowerCase());
 	for (const plugin of profile.plugins) {
-		if (plugin.kind !== "git" || !plugin.git) continue;
-		mine.push(await mineEntry(settings, `${plugin.git.slug}`, plugin, catalog, index, seen));
+		const slug = plugin.git ? plugin.git.slug : plugin.repoSlug;
+		if (!slug || added.has(slug.toLowerCase())) continue;
+		if (!plugin.git && !owners.has(slug.split("/")[0].toLowerCase())) continue;
+		added.add(slug.toLowerCase());
+		mine.push(await mineEntry(settings, slug, plugin, catalog, index, seen));
 	}
 	for (const extra of settings.extraPlugins) {
 		if (profile.plugins.some((p) => p.git && p.git.slug.toLowerCase() === extra.toLowerCase())) continue;
+		if (added.has(extra.toLowerCase())) continue;
 		if (/^npm:/i.test(extra)) {
 			mine.push(await mineEntry(settings, null, { name: extra.slice(4), spec: extra, kind: "npm", npm: extra.slice(4) }, catalog, index, seen));
 			continue;
 		}
-		if (parseGitSpec(extra)) mine.push(await mineEntry(settings, extra, null, catalog, index, seen));
+		if (parseGitSpec(extra)) {
+			added.add(extra.toLowerCase());
+			mine.push(await mineEntry(settings, extra, null, catalog, index, seen));
+		}
 	}
 	return mine;
 }

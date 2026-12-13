@@ -1,10 +1,18 @@
 {
 	"name": "dsh-plugin-radar",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"private": true,
 	"type": "module",
 	"description": "One-pane daily radar for DSH plugins: your own plugins' stars, releases and market comments, pending updates for installed plugins, and ecosystem trends",
 	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/KunWu1980/dsh-plugin-radar.git"
+	},
+	"homepage": "https://github.com/KunWu1980/dsh-plugin-radar#readme",
+	"bugs": {
+		"url": "https://github.com/KunWu1980/dsh-plugin-radar/issues"
+	},
 	"keywords": [
 		"dsh",
 		"deepseek-harness",
