@@ -308,6 +308,17 @@ function repoFromManifest(manifest) {
 	return url ? parseGitSpec(url)?.slug || null : null;
 }
 
+// 本地 link: 装的插件可能还没写 repository —— 用包名在已知账号下探一次同名仓库
+async function guessRepo(settings, owners, name) {
+	const base = String(name).split("/").pop();
+	if (!base) return null;
+	for (const owner of owners) {
+		const info = await ghOptional(settings, `/repos/${owner}/${base}`);
+		if (info?.full_name) return String(info.full_name);
+	}
+	return null;
+}
+
 async function readProfile(settings) {
 	const dir = settings.profileDir;
 	const pkg = JSON.parse(await fsp.readFile(path.join(dir, "package.json"), "utf8"));
@@ -330,7 +341,18 @@ async function readProfile(settings) {
 		} catch {
 			/* not resolvable — still list the row */
 		}
-		plugins.push({ name, spec: raw, kind, git, repoSlug, installedVersion, enabled: enabled.has(name) });
+		const dirPath = /^link:/i.test(raw) ? raw.replace(/^link:/i, "").trim() : null;
+		plugins.push({ name, spec: raw, kind, git, repoSlug, installedVersion, enabled: enabled.has(name), dir: dirPath });
+	}
+	const owners = [];
+	for (const plugin of plugins) if (plugin.git && !owners.includes(plugin.git.owner)) owners.push(plugin.git.owner);
+	for (const plugin of plugins) {
+		if (plugin.repoSlug || plugin.kind !== "local" || !owners.length) continue;
+		const hit = await guessRepo(settings, owners, plugin.name);
+		if (hit) {
+			plugin.repoSlug = hit;
+			plugin.guessed = true;
+		}
 	}
 	return { name: path.basename(dir), dir, total: Object.keys(deps).length, plugins };
 }
@@ -380,7 +402,7 @@ async function describeInstalled(settings, profile) {
 			row.note = "本地路径或未发布源";
 			if (plugin.repoSlug) {
 				row.url = `https://github.com/${plugin.repoSlug}`;
-				row.note = `本地链接 → ${plugin.repoSlug}`;
+				row.note = `${plugin.guessed ? "按包名匹配" : "本地链接"} → ${plugin.repoSlug}`;
 			}
 			return row;
 		}),
@@ -397,7 +419,32 @@ async function describeMine(settings, profile, catalog, index, seen) {
 	for (const plugin of profile.plugins) if (plugin.git) owners.add(plugin.git.owner.toLowerCase());
 	for (const plugin of profile.plugins) {
 		const slug = plugin.git ? plugin.git.slug : plugin.repoSlug;
-		if (!slug || added.has(slug.toLowerCase())) continue;
+		// 本地开发、还没推到任何仓库的插件：也列出来，只是 GitHub 那几格是空的
+		if (!slug) {
+			if (plugin.kind !== "local") continue;
+			const key = `local:${plugin.name.toLowerCase()}`;
+			if (added.has(key)) continue;
+			added.add(key);
+			mine.push({
+				name: plugin.name,
+				repo: "",
+				url: "",
+				local: true,
+				version: plugin.installedVersion || null,
+				npm: "",
+				stars: 0,
+				openIssues: 0,
+				downloads: null,
+				description: "",
+				release: null,
+				comments: null,
+				newComments: 0,
+				catalog: null,
+				note: plugin.dir ? `本地开发 · ${path.basename(plugin.dir)}` : "本地开发 · 未发布仓库",
+			});
+			continue;
+		}
+		if (added.has(slug.toLowerCase())) continue;
 		if (!plugin.git && !owners.has(slug.split("/")[0].toLowerCase())) continue;
 		added.add(slug.toLowerCase());
 		mine.push(await mineEntry(settings, slug, plugin, catalog, index, seen));
@@ -637,7 +684,9 @@ function digest(report, limit = 5) {
 	if (!report.mine.length) lines.push("- 未发现 github: 来源的自有插件，可在 config.extraPlugins 中补充。");
 	for (const entry of report.mine.slice(0, limit)) {
 		const hasDownloads = entry.downloads !== null && entry.downloads !== undefined;
-		const head = `- **${entry.name}** ⭐ ${entry.stars} · issue ${entry.openIssues}${hasDownloads ? ` · 月下载 ${entry.downloads}` : ""}`;
+		const head = entry.local
+			? `- **${entry.name}** 本地开发 · 未发布仓库`
+			: `- **${entry.name}** ⭐ ${entry.stars} · issue ${entry.openIssues}${hasDownloads ? ` · 月下载 ${entry.downloads}` : ""}`;
 		const bits = [];
 		if (entry.latest) bits.push(`npm ${entry.latest}`);
 		if (entry.release?.tag) bits.push(`release ${entry.release.tag}`);

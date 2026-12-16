@@ -36,6 +36,7 @@ window.__ModuleLoader__.load({
 			disabled: '未启用',
 			dlChip: '下载 {n}',
 			issuesChip: 'issue {n}',
+			localChip: '本地开发',
 			replyCount: '{n} 回复',
 			lastCommit: '最后提交 {when}',
 			agoNow: '刚刚',
@@ -86,6 +87,7 @@ window.__ModuleLoader__.load({
 			disabled: 'disabled',
 			dlChip: '{n} downloads',
 			issuesChip: '{n} issues',
+			localChip: 'local dev',
 			replyCount: '{n} replies',
 			lastCommit: 'last commit {when}',
 			agoNow: 'just now',
@@ -223,11 +225,16 @@ window.__ModuleLoader__.load({
 						h(
 							'div',
 							{ style: row({ gap: 8 }) },
-							h(Ext, { href: entry.url }, h('strong', { style: { fontSize: 14 } }, entry.name)),
+							entry.url ? h(Ext, { href: entry.url }, h('strong', { style: { fontSize: 14 } }, entry.name)) : h('strong', { style: { fontSize: 14 } }, entry.name),
 							entry.version ? h(Chip, null, `v${entry.version}`) : null,
+							entry.local ? h(Chip, { tone: 'warn' }, t('localChip')) : null,
 							entry.latest && entry.latest !== entry.version ? h(Chip, { tone: 'warn' }, `npm ${entry.latest}`) : null,
 						),
-						entry.description ? h('div', { style: { color: C.dim, fontSize: 12, marginTop: 2 } }, entry.description) : null,
+						entry.description
+							? h('div', { style: { color: C.dim, fontSize: 12, marginTop: 2 } }, entry.description)
+							: entry.note
+								? h('div', { style: { color: C.faint, fontSize: 12, marginTop: 2 } }, entry.note)
+								: null,
 					),
 					h(
 						'div',

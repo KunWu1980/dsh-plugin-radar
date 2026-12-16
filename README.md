@@ -69,7 +69,7 @@ node test/harness.mjs
 | `extraPlugins` | `[]` | 额外关注的仓库，`"owner/repo"` 或 `"npm:包名"` |
 | `profileDir` | `$DSH_PROFILE_DIR` | 要统计的 profile 目录 |
 
-`github:` 形式的依赖会被自动认作自有插件，不用再配 `extraPlugins`。本地 `link:` 安装（开发中的插件）靠它自己的 `package.json` 里的 `repository` 字段找回仓库；只认同一个 owner 下的仓库，fork 来的别人插件不会被算进来——所以在自己的插件里补一行 `repository` 就能被雷达认出来。令牌只用于提高 GitHub 限额，不需要任何写权限。
+`github:` 形式的依赖会被自动认作自有插件，不用再配 `extraPlugins`。本地 `link:` 安装（开发中的插件）按两条线索找回仓库：先看它自己 `package.json` 里的 `repository` 字段，没有就按包名在已知账号下探一次同名仓库；只认同一个 owner 下的仓库，fork 来的别人插件不会被算进来。两条线索都没有时仍会列出，标「本地开发」，GitHub 那几格留空，不会因为没发布就整条消失。令牌只用于提高 GitHub 限额，不需要任何写权限。
 
 ## 典型操作流程
 
