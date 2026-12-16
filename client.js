@@ -37,6 +37,7 @@ window.__ModuleLoader__.load({
 			dlChip: '下载 {n}',
 			issuesChip: 'issue {n}',
 			localChip: '本地开发',
+			notListed: '市场未收录',
 			replyCount: '{n} 回复',
 			lastCommit: '最后提交 {when}',
 			agoNow: '刚刚',
@@ -88,6 +89,7 @@ window.__ModuleLoader__.load({
 			dlChip: '{n} downloads',
 			issuesChip: '{n} issues',
 			localChip: 'local dev',
+			notListed: 'not listed',
 			replyCount: '{n} replies',
 			lastCommit: 'last commit {when}',
 			agoNow: 'just now',
@@ -228,6 +230,7 @@ window.__ModuleLoader__.load({
 							entry.url ? h(Ext, { href: entry.url }, h('strong', { style: { fontSize: 14 } }, entry.name)) : h('strong', { style: { fontSize: 14 } }, entry.name),
 							entry.version ? h(Chip, null, `v${entry.version}`) : null,
 							entry.local ? h(Chip, { tone: 'warn' }, t('localChip')) : null,
+							entry.repo && entry.inCatalog === false ? h(Chip, { tone: 'warn' }, t('notListed')) : null,
 							entry.latest && entry.latest !== entry.version ? h(Chip, { tone: 'warn' }, `npm ${entry.latest}`) : null,
 						),
 						entry.description

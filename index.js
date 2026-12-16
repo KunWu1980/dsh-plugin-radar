@@ -191,14 +191,21 @@ function normalizeCatalog(raw) {
 		.filter((item) => item && typeof item === "object" && (item.owner || item.name))
 		.map((item) => {
 			const url = String(item.url || item.page || "");
-			const slug = url.replace(/^https?:\/\/github\.com\//i, "").replace(/\/+$/, "");
-			const owner = String(item.owner || slug.split("/")[0] || "");
-			const name = String(item.name || slug.split("/")[1] || "");
+			// url 可能是 owner/repo/tree/main/packages/x 这种子目录形式，仓库只取前两段
+			const segments = url
+				.replace(/^https?:\/\/github\.com\//i, "")
+				.replace(/[?#].*$/, "")
+				.replace(/\/+$/, "")
+				.split("/")
+				.filter(Boolean);
+			const slug = segments.slice(0, 2).join("/");
+			const owner = String(item.owner || segments[0] || "");
+			const name = String(item.name || segments[1] || "");
 			const desc = item.description;
 			return {
 				name,
 				owner,
-				repo: owner && name ? `${owner}/${name}` : String(item.repo || ""),
+				repo: slug || (owner && name ? `${owner}/${name}` : String(item.repo || "")),
 				url: slug ? `https://github.com/${slug}` : url,
 				page: String(item.page || ""),
 				npm: item.npm ? String(item.npm) : "",
@@ -535,6 +542,8 @@ async function mineEntry(settings, slugOverride, plugin, catalog, index, seen) {
 			url: catalogRow.url,
 		};
 	}
+	// 有仓库但目录里查不到 —— 市场还没收录，值得提醒一句
+	entry.inCatalog = Boolean(catalogRow);
 	return entry;
 }
 
@@ -688,6 +697,7 @@ function digest(report, limit = 5) {
 			? `- **${entry.name}** 本地开发 · 未发布仓库`
 			: `- **${entry.name}** ⭐ ${entry.stars} · issue ${entry.openIssues}${hasDownloads ? ` · 月下载 ${entry.downloads}` : ""}`;
 		const bits = [];
+		if (entry.repo && entry.inCatalog === false) bits.push("市场未收录");
 		if (entry.latest) bits.push(`npm ${entry.latest}`);
 		if (entry.release?.tag) bits.push(`release ${entry.release.tag}`);
 		if (entry.comments) bits.push(entry.comments.exists ? `评论 ${entry.comments.count} 条（新 ${entry.newComments}）` : "评论 0 条（暂无讨论）");
