@@ -326,6 +326,22 @@ async function guessRepo(settings, owners, name) {
 	return null;
 }
 
+// 本地开发目录里的 .git/config 记着 origin —— 读本地文件比打 GitHub 更准也更省额度
+async function repoFromGitConfig(dir) {
+	if (!dir) return null;
+	try {
+		const text = await fsp.readFile(path.join(dir, ".git", "config"), "utf8");
+		for (const line of text.split("\n")) {
+			const match = /^\s*url\s*=\s*(.+?)\s*$/.exec(line);
+			const parsed = match ? parseGitSpec(match[1]) : null;
+			if (parsed?.slug) return parsed.slug;
+		}
+	} catch {
+		/* 没有 .git 或读不到 —— 交给网络探测 */
+	}
+	return null;
+}
+
 async function readProfile(settings) {
 	const dir = settings.profileDir;
 	const pkg = JSON.parse(await fsp.readFile(path.join(dir, "package.json"), "utf8"));
@@ -354,11 +370,12 @@ async function readProfile(settings) {
 	const owners = [];
 	for (const plugin of plugins) if (plugin.git && !owners.includes(plugin.git.owner)) owners.push(plugin.git.owner);
 	for (const plugin of plugins) {
-		if (plugin.repoSlug || plugin.kind !== "local" || !owners.length) continue;
-		const hit = await guessRepo(settings, owners, plugin.name);
+		if (plugin.repoSlug || plugin.kind !== "local") continue;
+		const local = await repoFromGitConfig(plugin.dir);
+		const hit = local || (owners.length ? await guessRepo(settings, owners, plugin.name) : null);
 		if (hit) {
 			plugin.repoSlug = hit;
-			plugin.guessed = true;
+			plugin.guessed = !local;
 		}
 	}
 	return { name: path.basename(dir), dir, total: Object.keys(deps).length, plugins };
@@ -447,7 +464,7 @@ async function describeMine(settings, profile, catalog, index, seen) {
 				comments: null,
 				newComments: 0,
 				catalog: null,
-				note: plugin.dir ? `本地开发 · ${path.basename(plugin.dir)}` : "本地开发 · 未发布仓库",
+				note: plugin.dir ? `本地开发 · ${path.basename(plugin.dir)}` : "本地开发 · 未匹配仓库",
 			});
 			continue;
 		}
@@ -694,7 +711,7 @@ function digest(report, limit = 5) {
 	for (const entry of report.mine.slice(0, limit)) {
 		const hasDownloads = entry.downloads !== null && entry.downloads !== undefined;
 		const head = entry.local
-			? `- **${entry.name}** 本地开发 · 未发布仓库`
+			? `- **${entry.name}** 本地开发 · 未匹配仓库（在 package.json 补 repository 可自动识别）`
 			: `- **${entry.name}** ⭐ ${entry.stars} · issue ${entry.openIssues}${hasDownloads ? ` · 月下载 ${entry.downloads}` : ""}`;
 		const bits = [];
 		if (entry.repo && entry.inCatalog === false) bits.push("市场未收录");

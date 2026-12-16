@@ -1,6 +1,6 @@
 {
 	"name": "dsh-plugin-radar",
-	"version": "0.1.3",
+	"version": "0.1.4",
 	"private": true,
 	"type": "module",
 	"description": "One-pane daily radar for DSH plugins: your own plugins' stars, releases and market comments, pending updates for installed plugins, and ecosystem trends",
