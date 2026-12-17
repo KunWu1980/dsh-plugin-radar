@@ -213,8 +213,16 @@ async function market(owner) {
     await api(`/repos/${owner}/${fork}/merge-upstream`, { method: 'POST', body: JSON.stringify({ branch: 'main' }) });
     const baseSha = (await api(`/repos/${owner}/${fork}/git/ref/heads/main`)).json.object?.sha;
     if (!baseSha) throw new Error('读不到 fork 的 main，先手动同步 fork');
-    const ref = await api(`/repos/${owner}/${fork}/git/refs`, { method: 'POST', body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: baseSha }) });
-    if (ref.status !== 201) throw new Error(`建分支失败：${ref.status} ${JSON.stringify(ref.json).slice(0, 200)}`);
+    const existing = await api(`/repos/${owner}/${fork}/git/ref/heads/${branch}`);
+    if (existing.status === 200) {
+      // 上次的 PR 已合并、分支还留在 fork 里：直接重置到上游 main 再开新 PR
+      const reset = await api(`/repos/${owner}/${fork}/git/refs/heads/${branch}`, { method: 'PATCH', body: JSON.stringify({ sha: baseSha, force: true }) });
+      if (reset.status >= 300) throw new Error(`重置分支失败：${reset.status} ${JSON.stringify(reset.json).slice(0, 200)}`);
+      say(`分支 ${branch} 已重置到上游 main`);
+    } else {
+      const ref = await api(`/repos/${owner}/${fork}/git/refs`, { method: 'POST', body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: baseSha }) });
+      if (ref.status !== 201) throw new Error(`建分支失败：${ref.status} ${JSON.stringify(ref.json).slice(0, 200)}`);
+    }
   }
 
   const yaml = [
