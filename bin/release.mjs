@@ -226,7 +226,7 @@ async function market(owner) {
   }
 
   const yaml = [
-    `url: https://github.com/${owner}/${repo}`,
+    `url: ${opt('url') || `https://github.com/${owner}/${repo}`}`,
     `name: ${owner}/${repo}`,
     `category: ${category || 'ui'}`,
     ...(iconUrl ? [`icon: ${iconUrl}`] : []),

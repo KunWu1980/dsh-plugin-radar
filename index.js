@@ -12,6 +12,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
+import { execFileSync } from "node:child_process";
 import { release } from "./lib/publish.mjs";
 
 const NS = "plugin-radar";
@@ -41,6 +42,7 @@ function readConfig(input) {
 		trendCount: clamp(Number(raw.trendCount) || 10, 3, 30),
 		timeoutMs: clamp(Number(raw.timeoutMs) || 12000, 3000, 60000),
 		githubToken: token,
+		useGitCredential: raw.useGitCredential !== false,
 		extraPlugins: extra,
 		profileDir: raw.profileDir || process.env.DSH_PROFILE_DIR || path.join(HOME, ".dsh", "profiles", "desktop"),
 	};
@@ -48,6 +50,27 @@ function readConfig(input) {
 
 function clamp(value, min, max) {
 	return Math.min(max, Math.max(min, value));
+}
+
+// 匿名 60 次/小时不够用：README 里让用户手填令牌太麻烦，本机 git 已经登录过 github.com 时直接借它的
+let cachedCredential;
+function localToken(settings) {
+	if (settings.githubToken) return settings.githubToken;
+	if (!settings.useGitCredential) return "";
+	if (cachedCredential !== undefined) return cachedCredential;
+	try {
+		const out = execFileSync("git", ["credential", "fill"], {
+			input: "protocol=https\nhost=github.com\n",
+			timeout: 5000,
+			windowsHide: true,
+			encoding: "utf8",
+		});
+		const line = String(out).split(/\r?\n/).find((row) => row.startsWith("password="));
+		cachedCredential = line ? line.slice(9).trim() : "";
+	} catch {
+		cachedCredential = "";
+	}
+	return cachedCredential;
 }
 
 /* -------------------------------------------------------------------- http */
@@ -212,6 +235,7 @@ function normalizeCatalog(raw) {
 				page: String(item.page || ""),
 				npm: item.npm ? String(item.npm) : "",
 				version: item.version ? String(item.version) : "",
+				category: Array.isArray(item.category) ? String(item.category[0] || "") : String(item.category || ""),
 				stars: Number(item.stars) || 0,
 				downloads: Number(item.downloads) || 0,
 				added: item.added ? String(item.added) : "",
@@ -375,7 +399,16 @@ async function readProfile(settings) {
 		} catch {
 			/* not resolvable — still list the row */
 		}
-		const dirPath = /^link:/i.test(raw) ? raw.replace(/^link:/i, "").trim() : null;
+		let dirPath = /^link:/i.test(raw) ? raw.replace(/^link:/i, "").trim() : null;
+		// github: 装的没有工作区路径，就用 node_modules 里那份快照——至少能投市场 / 更新条目
+		if (!dirPath) {
+			try {
+				const snapshot = fs.realpathSync(path.join(dir, "node_modules", ...name.split("/")));
+				if (fs.existsSync(path.join(snapshot, "package.json"))) dirPath = snapshot;
+			} catch {
+				/* 没装到本地，跳过 */
+			}
+		}
 		plugins.push({ name, spec: raw, kind, git, repoSlug, installedVersion, enabled: enabled.has(name), dir: dirPath, manifest });
 	}
 	const owners = [];
@@ -445,6 +478,30 @@ async function describeInstalled(settings, profile) {
 }
 
 /* ------------------------------------------------------------------- mine */
+
+// 目录条目可能停在仓库改名前（如 dsh-douyin-kb → dsh-douyin-ob）。
+// 精确 slug 对不上时，只查自己 owner 下那几行，问一次 GitHub 当前的 full_name。
+const listingCache = new Map();
+async function findListing(settings, catalog, index, slug) {
+	const key = String(slug || "").toLowerCase();
+	if (!key) return null;
+	const direct = index.byRepo.get(key);
+	if (direct) return direct;
+	const hit = listingCache.get(key);
+	if (hit && Date.now() - hit.at < settings.refreshHours * 3600000) return hit.row;
+	const owner = key.split("/")[0];
+	const candidates = catalog.plugins.filter((row) => String(row.owner).toLowerCase() === owner).slice(0, 6);
+	let found = null;
+	for (const row of candidates) {
+		const info = await ghOptional(settings, `/repos/${row.repo}`);
+		if (info?.full_name && String(info.full_name).toLowerCase() === key) {
+			found = row;
+			break;
+		}
+	}
+	listingCache.set(key, { row: found, at: Date.now() });
+	return found;
+}
 
 // 市场收录状态：目录里有 = 已收录；否则看有没有我们开过的投稿 PR
 async function submissionOf(settings, slug, listed) {
@@ -562,7 +619,7 @@ async function mineEntry(settings, slugOverride, plugin, catalog, index, seen) {
 			};
 		}
 		entry.comments = talk;
-		const catalogRow = index.byRepo.get(git.slug.toLowerCase());
+		const catalogRow = await findListing(settings, catalog, index, git.slug);
 		if (catalogRow) entry.catalog = catalogRow;
 		if (!npmName && catalogRow?.npm) {
 			entry.npm = catalogRow.npm;
@@ -583,6 +640,7 @@ async function mineEntry(settings, slugOverride, plugin, catalog, index, seen) {
 	const catalogRow = entry.catalog;
 	if (catalogRow) {
 		entry.catalog = {
+			repo: catalogRow.repo,
 			stars: catalogRow.stars,
 			downloads: catalogRow.downloads,
 			added: catalogRow.added,
@@ -642,6 +700,7 @@ function buildTrend(settings, catalog) {
 /* --------------------------------------------------------------- gathering */
 
 async function collect(settings) {
+	settings.githubToken = localToken(settings);
 	const [catalog, profile] = await Promise.all([loadCatalog(settings), readProfile(settings)]);
 	const index = catalogIndex(catalog);
 	const previous = await readState();
@@ -736,17 +795,33 @@ async function pushToMarket(settings, service, name) {
 	const profile = await readProfile(settings);
 	const plugin = profile.plugins.find((row) => row.name === name);
 	if (!plugin) return { ok: false, error: `profile 里没有插件 ${name}` };
-	if (!plugin.dir) return { ok: false, error: `${name} 不是 link: 装的本地插件，面板只能推送本地目录` };
+	if (!plugin.dir) return { ok: false, error: `找不到 ${name} 的本地目录，无法投稿` };
 	if (!fs.existsSync(plugin.dir)) return { ok: false, error: `目录不存在：${plugin.dir}` };
 	const meta = marketMeta(plugin.manifest);
-	if (!meta.en) return { ok: false, error: "package.json 缺 dsh.market.en：市场要求一句英文描述，补上后重试" };
-	const repo = plugin.repoSlug ? plugin.repoSlug.split("/")[1] : String(plugin.manifest?.name || name).replace(/^@[^/]+\//, "");
-	const category = meta.category || "ui";
-	const args = ["--dir", plugin.dir, "--repo", repo, "--category", category, "--en", meta.en];
+	// 描述来源：优先 package.json 的 dsh.market.en，其次仓库的英文简介
+	let en = meta.en;
+	if (!en && plugin.repoSlug) {
+		const info = await ghOptional(settings, `/repos/${plugin.repoSlug}`);
+		en = String(info?.description || "").trim();
+	}
+	if (!en) return { ok: false, error: "没有可用的市场描述：在 package.json 的 dsh.market.en 写一句英文，或给仓库补一句英文简介" };
+	// 已收录的条目要改原来的 yml（仓库改过名时文件还是旧名），不能按新名另建一条
+	const catalog = await loadCatalog(settings);
+	const listing = await findListing(settings, catalog, catalogIndex(catalog), plugin.repoSlug || "");
+	const repo = listing
+		? listing.repo.split("/")[1]
+		: plugin.repoSlug
+			? plugin.repoSlug.split("/")[1]
+			: String(plugin.manifest?.name || name).replace(/^@[^/]+\//, "");
+	const category = meta.category || listing?.category || "tools";
+	const args = ["--dir", plugin.dir, "--repo", repo, "--category", category, "--en", en];
 	if (meta.zh) args.push("--zh", meta.zh);
+	if (plugin.repoSlug) args.push("--url", `https://github.com/${plugin.repoSlug}`);
+	// github: 装的是 node_modules 快照，只投目录条目，别拿它覆盖仓库里的源码树
+	if (!/^link:/i.test(plugin.spec)) args.push("--no-publish");
 	const icon = path.join(plugin.dir, "assets", "icon-180.png");
 	if (fs.existsSync(icon)) args.push("--icon-file", icon);
-	const result = await release(plugin.dir, args, { token: settings.githubToken });
+	const result = await release(plugin.dir, args, { token: localToken(settings) });
 	// 新开 PR 与「PR 已存在」两种输出都带同一个链接，直接按 URL 抓
 	const match = /https:\/\/github\.com\/awesome-dsh-plugin\/awesome-dsh-plugin\/pull\/\d+/.exec(result.output);
 	service.summary({ force: true }).catch(() => null);

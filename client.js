@@ -39,7 +39,8 @@ window.__ModuleLoader__.load({
 			localChip: '本地开发',
 			notListed: '市场未收录',
 			submitMarket: '推送到市场',
-			submitConfirm: '再点一次确认投稿',
+				submitConfirm: '再点一次确认投稿',
+				updateListing: '更新收录信息',
 			submitBusy: '投稿中…',
 			submitDone: '已投稿，PR 在审：',
 			submitFail: '投稿失败：',
@@ -99,7 +100,8 @@ window.__ModuleLoader__.load({
 			localChip: 'local dev',
 			notListed: 'not listed',
 			submitMarket: 'Submit to market',
-			submitConfirm: 'Click again to confirm',
+				submitConfirm: 'Click again to confirm',
+				updateListing: 'Update listing',
 			submitBusy: 'Submitting…',
 			submitDone: 'Submitted, PR pending review: ',
 			submitFail: 'Submission failed: ',
@@ -232,7 +234,8 @@ window.__ModuleLoader__.load({
 		function MineCard({ entry, t, onPublish, publishing, confirming }) {
 			const comments = entry.comments;
 			const submission = entry.submission || {};
-			const canPush = entry.pushable === true && entry.inCatalog === false;
+			// 已收录的条目也能重投：脚本会就地改原来的 yml（改描述 / 换图标 / 仓库改名后同步地址）
+			const canPush = entry.pushable === true && (entry.inCatalog === false || Boolean(entry.market && entry.market.en));
 			return h(
 				'div',
 				{ style: card },
@@ -286,7 +289,13 @@ window.__ModuleLoader__.load({
 						? h(
 								'button',
 								{ type: 'button', style: button(false), disabled: publishing, onClick: () => onPublish(entry) },
-								publishing ? t('submitBusy') : confirming ? t('submitConfirm') : t('submitMarket'),
+						publishing
+							? t('submitBusy')
+							: confirming
+								? t('submitConfirm')
+								: entry.inCatalog
+									? t('updateListing')
+									: t('submitMarket'),
 							)
 						: null,
 				),

@@ -67,6 +67,7 @@ node test/harness.mjs
 | `trendCount` | `10` | 每个榜单的条数 |
 | `timeoutMs` | `12000` | 单次网络请求超时 |
 | `githubToken` | 空 | 也可用环境变量 `GITHUB_TOKEN` / `GH_TOKEN`；不配则每小时 60 次请求 |
+| `useGitCredential` | `true` | 令牌为空时借用本机 `git credential fill` 里 github.com 的登录（5000 次/小时）；不想让插件碰凭据就设 `false` |
 | `extraPlugins` | `[]` | 额外关注的仓库，`"owner/repo"` 或 `"npm:包名"` |
 | `profileDir` | `$DSH_PROFILE_DIR` | 要统计的 profile 目录 |
 
@@ -92,7 +93,7 @@ node test/harness.mjs
 
 ### 把本地插件推送到市场
 
-插件的 `package.json` 里补一段元数据，市场需要的三样东西都在这里：
+插件的 `package.json` 里补一段元数据，市场需要的三样东西都在这里（不写也能投：英文描述会退回用仓库简介，分类默认 `tools`）：
 
 ```json
 {
@@ -114,12 +115,15 @@ node --use-system-ca <插件目录>/bin/release.mjs --dir <插件目录> --categ
 
 提交后雷达的卡片上会出现「市场待审 #PR」。维护者合并、目录重建完成之前，`inCatalog` 仍是 `false`——这是正常的，目录快照有延迟。
 
+`link:` 装的（本地开发中）会连代码一起提交；`github:` 装的只有 `node_modules` 快照，所以只投目录条目（`--no-publish`），不会拿快照覆盖仓库里的源码树。
+
 局限：投稿用的是你本机的 GitHub 凭据（`git credential fill` 读到的令牌，或配置里的 `githubToken`），需要 `repo` 权限；PR 能不能合、多久合由上游维护者的自动门（gate）和人工评审决定，本插件不代替评审。
 
 ## 隐私与安全边界
 
 - 报告缓存 `cache.json`、已读计数 `state.json` 存放在本机 `~/.dsh/plugin-radar/`，不上传任何位置。
 - 平时只发读取请求：GitHub 公共 REST、npm 公共 API、giscus 公共讨论接口。只有你点「推送到市场」时才会写：建库、提交代码、上传图标、开投稿 PR——不写别人的仓库，只在你自己的 fork 跟上游开 PR。
+- 令牌来源只有两个：配置里的 `githubToken`（或环境变量），或本机 `git credential fill` 里 github.com 那条（`useGitCredential: false` 可关）。令牌只放进 `authorization` 头发给 `api.github.com`，不落盘、不进缓存、不打日志。
 - `githubToken` 若填写，仅随请求头发给 `api.github.com`，不写入缓存、不写日志。
 - 读取的 profile `package.json` 与 `node_modules` 只在本机解析，用于版本对比。
 - 插件评论来自公开讨论区，内容是第三方文本，面板原样截断展示，不做富文本渲染。
