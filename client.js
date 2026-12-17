@@ -38,6 +38,14 @@ window.__ModuleLoader__.load({
 			issuesChip: 'issue {n}',
 			localChip: '本地开发',
 			notListed: '市场未收录',
+			submitMarket: '推送到市场',
+			submitConfirm: '再点一次确认投稿',
+			submitBusy: '投稿中…',
+			submitDone: '已投稿，PR 在审：',
+			submitFail: '投稿失败：',
+			marketPending: '市场待审 #{n}',
+			marketMerged: '投稿已合并·等目录重建',
+			marketClosed: '投稿已关闭',
 			replyCount: '{n} 回复',
 			lastCommit: '最后提交 {when}',
 			agoNow: '刚刚',
@@ -90,6 +98,14 @@ window.__ModuleLoader__.load({
 			issuesChip: '{n} issues',
 			localChip: 'local dev',
 			notListed: 'not listed',
+			submitMarket: 'Submit to market',
+			submitConfirm: 'Click again to confirm',
+			submitBusy: 'Submitting…',
+			submitDone: 'Submitted, PR pending review: ',
+			submitFail: 'Submission failed: ',
+			marketPending: 'market PR #{n}',
+			marketMerged: 'PR merged · catalog rebuild pending',
+			marketClosed: 'submission closed',
 			replyCount: '{n} replies',
 			lastCommit: 'last commit {when}',
 			agoNow: 'just now',
@@ -213,8 +229,10 @@ window.__ModuleLoader__.load({
 			);
 		}
 
-		function MineCard({ entry, t }) {
+		function MineCard({ entry, t, onPublish, publishing, confirming }) {
 			const comments = entry.comments;
+			const submission = entry.submission || {};
+			const canPush = entry.pushable === true && entry.inCatalog === false;
 			return h(
 				'div',
 				{ style: card },
@@ -231,6 +249,9 @@ window.__ModuleLoader__.load({
 							entry.version ? h(Chip, null, `v${entry.version}`) : null,
 							entry.local ? h(Chip, { tone: 'warn' }, t('localChip')) : null,
 							entry.repo && entry.inCatalog === false ? h(Chip, { tone: 'warn' }, t('notListed')) : null,
+							submission.state === 'pending' ? h(Chip, { tone: 'warn' }, t('marketPending', { n: submission.pr || '?' })) : null,
+							submission.state === 'merged' ? h(Chip, { tone: 'ok' }, t('marketMerged')) : null,
+							submission.state === 'closed' ? h(Chip, { tone: 'err' }, t('marketClosed')) : null,
 							entry.latest && entry.latest !== entry.version ? h(Chip, { tone: 'warn' }, `npm ${entry.latest}`) : null,
 						),
 						entry.description
@@ -261,6 +282,13 @@ window.__ModuleLoader__.load({
 						: h('span', { style: { color: C.faint } }, `${t('release')} —`),
 					entry.pushedAt ? h('span', { style: { color: C.faint } }, t('lastCommit', { when: fmtTime(entry.pushedAt, t) })) : null,
 					entry.catalog && entry.catalog.page ? h(Ext, { href: entry.catalog.page }, t('openMarket')) : null,
+					canPush
+						? h(
+								'button',
+								{ type: 'button', style: button(false), disabled: publishing, onClick: () => onPublish(entry) },
+								publishing ? t('submitBusy') : confirming ? t('submitConfirm') : t('submitMarket'),
+							)
+						: null,
 				),
 				comments
 					? h(
@@ -358,6 +386,9 @@ window.__ModuleLoader__.load({
 			const [busy, setBusy] = React.useState(false);
 			const [error, setError] = React.useState('');
 			const [tab, setTab] = React.useState('mine');
+			const [confirming, setConfirming] = React.useState('');
+			const [publishing, setPublishing] = React.useState('');
+			const [notice, setNotice] = React.useState(null);
 			const mounted = React.useRef(true);
 
 			React.useEffect(() => () => { mounted.current = false; }, []);
@@ -382,6 +413,32 @@ window.__ModuleLoader__.load({
 			}, []);
 
 			React.useEffect(() => { load(false); }, [load]);
+
+			const publish = React.useCallback(async (entry) => {
+				if (confirming !== entry.name) {
+					setConfirming(entry.name);
+					return;
+				}
+				setConfirming('');
+				setPublishing(entry.name);
+				setNotice(null);
+				try {
+					const response = await fetch('/api/plugin-radar/publish', {
+						method: 'POST',
+						credentials: 'same-origin',
+						headers: { 'content-type': 'application/json', accept: 'application/json' },
+						body: JSON.stringify({ name: entry.name }),
+					});
+					const data = await response.json();
+					if (!response.ok || !data.ok) throw new Error((data && data.error) || `HTTP ${response.status}`);
+					if (mounted.current) setNotice({ tone: 'ok', text: `${t('submitDone')}${data.pr || ''}` });
+					await load(true);
+				} catch (err) {
+					if (mounted.current) setNotice({ tone: 'err', text: `${t('submitFail')}${String((err && err.message) || err)}` });
+				} finally {
+					if (mounted.current) setPublishing('');
+				}
+			}, [confirming, load, t]);
 
 			const tabs = [
 				['mine', t('tabMine'), report && report.mine ? report.mine.length : 0],
@@ -426,6 +483,15 @@ window.__ModuleLoader__.load({
 			}
 			if (report && report.stale) {
 				body.push(h('div', { key: 'stale', style: { ...card, borderColor: C.warn, color: C.warn, fontSize: 12 } }, t('stale'), report.error || ''));
+			}
+			if (notice) {
+				body.push(
+					h(
+						'div',
+						{ key: 'notice', style: { ...card, borderColor: notice.tone === 'err' ? C.err : C.ok, color: notice.tone === 'err' ? C.err : C.ok, fontSize: 12 } },
+						notice.text,
+					),
+				);
 			}
 
 			if (!report) {
@@ -475,7 +541,16 @@ window.__ModuleLoader__.load({
 							'div',
 							{ key: 'mine' },
 							mine.length
-								? mine.map((entry, i) => h(MineCard, { key: `${entry.repo}-${i}`, entry, t }))
+								? mine.map((entry, i) =>
+										h(MineCard, {
+											key: `${entry.repo}-${i}`,
+											entry,
+											t,
+											onPublish: publish,
+											publishing: publishing === entry.name,
+											confirming: confirming === entry.name,
+										}),
+									)
 								: h('div', { style: { ...card, color: C.faint } }, t('emptyMine')),
 						),
 					);

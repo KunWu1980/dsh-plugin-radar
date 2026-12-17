@@ -12,6 +12,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
+import { release } from "./lib/publish.mjs";
 
 const NS = "plugin-radar";
 const HOME = homedir();
@@ -21,6 +22,7 @@ const STATE_FILE = path.join(STATE_DIR, "state.json");
 const CATALOG_DIR = path.join(HOME, ".dsh", "dsh-market", "catalog-served", "v1");
 const UA = "dsh-plugin-radar";
 const GISCUS_REPO = "awesome-dsh-plugin/awesome-dsh-plugin";
+const MARKET_REPO = GISCUS_REPO;
 const GISCUS_API = "https://giscus.app/api/discussions";
 const CATALOG_URLS = [
 	"https://awesome-dsh-plugin.com/plugins.json",
@@ -315,6 +317,13 @@ function repoFromManifest(manifest) {
 	return url ? parseGitSpec(url)?.slug || null : null;
 }
 
+// 投市场用的元数据：package.json 的 dsh.market 段（category / en / zh）
+function marketMeta(manifest) {
+	const meta = manifest?.dsh?.market && typeof manifest.dsh.market === "object" ? manifest.dsh.market : {};
+	const pick = (key) => (typeof meta[key] === "string" ? meta[key].trim() : "");
+	return { category: pick("category"), en: pick("en"), zh: pick("zh") };
+}
+
 // 本地 link: 装的插件可能还没写 repository —— 用包名在已知账号下探一次同名仓库
 async function guessRepo(settings, owners, name) {
 	const base = String(name).split("/").pop();
@@ -355,9 +364,11 @@ async function readProfile(settings) {
 		const kind = git ? "git" : /^[~^<>=*\d]|^latest$/i.test(raw) ? "npm" : "local";
 		let installedVersion = null;
 		let repoSlug = null;
+		let manifest = null;
 		try {
-			const manifest = path.join(dir, "node_modules", ...name.split("/"), "package.json");
-			const parsed = JSON.parse(await fsp.readFile(manifest, "utf8"));
+			const manifestFile = path.join(dir, "node_modules", ...name.split("/"), "package.json");
+			const parsed = JSON.parse(await fsp.readFile(manifestFile, "utf8"));
+			manifest = parsed;
 			installedVersion = String(parsed.version || "") || null;
 			// 本地 link: 装的插件没有 github: 规格，只能从它自己的 package.json 找回仓库
 			if (!git) repoSlug = repoFromManifest(parsed);
@@ -365,7 +376,7 @@ async function readProfile(settings) {
 			/* not resolvable — still list the row */
 		}
 		const dirPath = /^link:/i.test(raw) ? raw.replace(/^link:/i, "").trim() : null;
-		plugins.push({ name, spec: raw, kind, git, repoSlug, installedVersion, enabled: enabled.has(name), dir: dirPath });
+		plugins.push({ name, spec: raw, kind, git, repoSlug, installedVersion, enabled: enabled.has(name), dir: dirPath, manifest });
 	}
 	const owners = [];
 	for (const plugin of plugins) if (plugin.git && !owners.includes(plugin.git.owner)) owners.push(plugin.git.owner);
@@ -435,6 +446,23 @@ async function describeInstalled(settings, profile) {
 
 /* ------------------------------------------------------------------- mine */
 
+// 市场收录状态：目录里有 = 已收录；否则看有没有我们开过的投稿 PR
+async function submissionOf(settings, slug, listed) {
+	if (listed) return { state: "listed", pr: null, url: null, at: null };
+	if (!slug) return { state: "none", pr: null, url: null, at: null };
+	const [owner, repo] = slug.split("/");
+	if (!owner || !repo) return { state: "none", pr: null, url: null, at: null };
+	const list = await ghOptional(settings, `/repos/${MARKET_REPO}/pulls?state=all&head=${owner}:market/add-${repo}&per_page=1`);
+	const row = Array.isArray(list) ? list[0] : null;
+	if (!row) return { state: "none", pr: null, url: null, at: null };
+	return {
+		state: row.merged_at ? "merged" : row.state === "open" ? "pending" : "closed",
+		pr: Number(row.number) || null,
+		url: row.html_url || null,
+		at: row.merged_at || row.updated_at || null,
+	};
+}
+
 async function describeMine(settings, profile, catalog, index, seen) {
 	const mine = [];
 	const added = new Set();
@@ -465,6 +493,9 @@ async function describeMine(settings, profile, catalog, index, seen) {
 				newComments: 0,
 				catalog: null,
 				note: plugin.dir ? `本地开发 · ${path.basename(plugin.dir)}` : "本地开发 · 未匹配仓库",
+				market: marketMeta(plugin.manifest),
+				pushable: Boolean(plugin.dir),
+				submission: { state: "none", pr: null, url: null, at: null },
 			});
 			continue;
 		}
@@ -561,6 +592,9 @@ async function mineEntry(settings, slugOverride, plugin, catalog, index, seen) {
 	}
 	// 有仓库但目录里查不到 —— 市场还没收录，值得提醒一句
 	entry.inCatalog = Boolean(catalogRow);
+	entry.market = marketMeta(plugin?.manifest);
+	entry.pushable = Boolean(plugin?.dir);
+	entry.submission = await submissionOf(settings, entry.repo, entry.inCatalog);
 	return entry;
 }
 
@@ -695,6 +729,36 @@ function createService(settings) {
 	return { summary, cached: () => memory };
 }
 
+/* ------------------------------------------------------------------ market */
+
+// 把本地开发中的插件投到市场目录：跑 bin/release.mjs（建库 → 提交 → 图标 → 投稿 PR）
+async function pushToMarket(settings, service, name) {
+	const profile = await readProfile(settings);
+	const plugin = profile.plugins.find((row) => row.name === name);
+	if (!plugin) return { ok: false, error: `profile 里没有插件 ${name}` };
+	if (!plugin.dir) return { ok: false, error: `${name} 不是 link: 装的本地插件，面板只能推送本地目录` };
+	if (!fs.existsSync(plugin.dir)) return { ok: false, error: `目录不存在：${plugin.dir}` };
+	const meta = marketMeta(plugin.manifest);
+	if (!meta.en) return { ok: false, error: "package.json 缺 dsh.market.en：市场要求一句英文描述，补上后重试" };
+	const repo = plugin.repoSlug ? plugin.repoSlug.split("/")[1] : String(plugin.manifest?.name || name).replace(/^@[^/]+\//, "");
+	const category = meta.category || "ui";
+	const args = ["--dir", plugin.dir, "--repo", repo, "--category", category, "--en", meta.en];
+	if (meta.zh) args.push("--zh", meta.zh);
+	const icon = path.join(plugin.dir, "assets", "icon-180.png");
+	if (fs.existsSync(icon)) args.push("--icon-file", icon);
+	const result = await release(plugin.dir, args, { token: settings.githubToken });
+	// 新开 PR 与「PR 已存在」两种输出都带同一个链接，直接按 URL 抓
+	const match = /https:\/\/github\.com\/awesome-dsh-plugin\/awesome-dsh-plugin\/pull\/\d+/.exec(result.output);
+	service.summary({ force: true }).catch(() => null);
+	return {
+		ok: result.ok,
+		repo: `${repo}（category ${category}）`,
+		pr: match ? match[0] : null,
+		output: result.output.split("\n").slice(-6).join("\n"),
+		error: result.ok ? null : result.error,
+	};
+}
+
 /* ------------------------------------------------------------------ digest */
 
 function digest(report, limit = 5) {
@@ -714,7 +778,11 @@ function digest(report, limit = 5) {
 			? `- **${entry.name}** 本地开发 · 未匹配仓库（在 package.json 补 repository 可自动识别）`
 			: `- **${entry.name}** ⭐ ${entry.stars} · issue ${entry.openIssues}${hasDownloads ? ` · 月下载 ${entry.downloads}` : ""}`;
 		const bits = [];
-		if (entry.repo && entry.inCatalog === false) bits.push("市场未收录");
+		const submission = entry.submission || {};
+		if (submission.state === "pending") bits.push(`市场待审 PR#${submission.pr}`);
+		else if (submission.state === "merged") bits.push("市场投稿已合并·等目录重建");
+		else if (submission.state === "closed") bits.push("市场投稿已关闭");
+		else if (entry.repo && entry.inCatalog === false) bits.push("市场未收录");
 		if (entry.latest) bits.push(`npm ${entry.latest}`);
 		if (entry.release?.tag) bits.push(`release ${entry.release.tag}`);
 		if (entry.comments) bits.push(entry.comments.exists ? `评论 ${entry.comments.count} 条（新 ${entry.newComments}）` : "评论 0 条（暂无讨论）");
@@ -782,6 +850,29 @@ export function apply(ctx, config) {
 					fetch: async () => {
 						try {
 							return jsonResponse(await service.summary({ force: true }));
+						} catch (error) {
+							return jsonResponse({ ok: false, error: String((error && error.message) || error) }, 500);
+						}
+					},
+				}),
+			);
+			disposers.push(
+				connection.fetch.register({
+					path: "/api/plugin-radar/publish",
+					methods: ["POST"],
+					requestBody: "buffered",
+					fetch: async (request) => {
+						let body = {};
+						try {
+							body = await request.json();
+						} catch {
+							body = {};
+						}
+						const name = String(body.name || "").trim();
+						if (!name) return jsonResponse({ ok: false, error: "缺少插件名" }, 400);
+						try {
+							const result = await pushToMarket(settings, service, name);
+							return jsonResponse(result, result.ok ? 200 : 400);
 						} catch (error) {
 							return jsonResponse({ ok: false, error: String((error && error.message) || error) }, 500);
 						}

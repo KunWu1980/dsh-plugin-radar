@@ -25,6 +25,7 @@
 | 生态趋势 | 近 N 天新上架列表、星标榜、下载榜、插件总数 |
 | 变化摘要 | 对比上一次快照，给出新评论、新上架、可更新三个计数 |
 | 对话工具 | `plugin_radar` 返回 Markdown 日报，可在聊天中直接问 |
+| 市场投稿 | 本地开发的插件没被目录收录时，面板上一键建库、提交代码、上传图标并开投稿 PR，并把 PR 状态（待审 / 已合并 / 已关闭）追回来 |
 | 本地缓存 | 报告与已读计数落在 `~/.dsh/plugin-radar/`，删掉不丢配置 |
 
 ## 安装
@@ -89,10 +90,36 @@ node test/harness.mjs
 
 面板右上角「刷新」按钮，或 `POST /api/plugin-radar/refresh`。同一天反复刷会消耗 GitHub 匿名限额（60 次/小时），插件多时不一定划算。
 
+### 把本地插件推送到市场
+
+插件的 `package.json` 里补一段元数据，市场需要的三样东西都在这里：
+
+```json
+{
+	"dsh": {
+		"market": {
+			"category": "tools",
+			"en": "One sentence, ending with a period, saying what the plugin does.",
+			"zh": "一句中文说明，可选。"
+		}
+	}
+}
+```
+
+图标放 `assets/icon-180.png`（180×180 位图，市场不收 SVG；没有就用你的 GitHub 头像）。然后在雷达「我的插件」里点「推送到市场」——第一次点击是确认，第二次才真正执行。等价命令行：
+
+```text
+node --use-system-ca <插件目录>/bin/release.mjs --dir <插件目录> --category tools --en "..." --zh "..." --icon-file <插件目录>/assets/icon-180.png
+```
+
+提交后雷达的卡片上会出现「市场待审 #PR」。维护者合并、目录重建完成之前，`inCatalog` 仍是 `false`——这是正常的，目录快照有延迟。
+
+局限：投稿用的是你本机的 GitHub 凭据（`git credential fill` 读到的令牌，或配置里的 `githubToken`），需要 `repo` 权限；PR 能不能合、多久合由上游维护者的自动门（gate）和人工评审决定，本插件不代替评审。
+
 ## 隐私与安全边界
 
 - 报告缓存 `cache.json`、已读计数 `state.json` 存放在本机 `~/.dsh/plugin-radar/`，不上传任何位置。
-- 只发读取请求：GitHub 公共 REST、npm 公共 API、giscus 公共讨论接口。不发仓库写操作，不需要 OAuth 授权。
+- 平时只发读取请求：GitHub 公共 REST、npm 公共 API、giscus 公共讨论接口。只有你点「推送到市场」时才会写：建库、提交代码、上传图标、开投稿 PR——不写别人的仓库，只在你自己的 fork 跟上游开 PR。
 - `githubToken` 若填写，仅随请求头发给 `api.github.com`，不写入缓存、不写日志。
 - 读取的 profile `package.json` 与 `node_modules` 只在本机解析，用于版本对比。
 - 插件评论来自公开讨论区，内容是第三方文本，面板原样截断展示，不做富文本渲染。
