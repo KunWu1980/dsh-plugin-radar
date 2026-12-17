@@ -413,6 +413,8 @@ async function readProfile(settings) {
 	}
 	const owners = [];
 	for (const plugin of plugins) if (plugin.git && !owners.includes(plugin.git.owner)) owners.push(plugin.git.owner);
+	// 同一个人可能有几个账号（个人号 + 小号），查收录时都试一遍
+	settings.owners = owners;
 	for (const plugin of plugins) {
 		if (plugin.repoSlug || plugin.kind !== "local") continue;
 		const local = await repoFromGitConfig(plugin.dir);
@@ -482,6 +484,16 @@ async function describeInstalled(settings, profile) {
 // 目录条目可能停在仓库改名前（如 dsh-douyin-kb → dsh-douyin-ob）。
 // 精确 slug 对不上时，只查自己 owner 下那几行，问一次 GitHub 当前的 full_name。
 const listingCache = new Map();
+// 上游已经有这一条 yml（目录快照还没拉到）——读一眼就够，只要分类和规范地址
+async function listingFromYml(settings, owner, repo) {
+	const raw = await ghOptional(settings, `/repos/${MARKET_REPO}/contents/data/plugins/${owner}__${repo}.yml`);
+	if (!raw?.content) return null;
+	const text = Buffer.from(raw.content, "base64").toString("utf8");
+	const category = (/^\s*category:\s*(\S+)/m.exec(text) || [])[1] || "";
+	const url = (/^\s*url:\s*(\S+)/m.exec(text) || [])[1] || `https://github.com/${owner}/${repo}`;
+	return { repo: `${owner}/${repo}`, owner, name: repo, category: category ? [category] : [], url, early: true };
+}
+
 async function findListing(settings, catalog, index, slug) {
 	const key = String(slug || "").toLowerCase();
 	if (!key) return null;
@@ -490,6 +502,30 @@ async function findListing(settings, catalog, index, slug) {
 	const hit = listingCache.get(key);
 	if (hit && Date.now() - hit.at < settings.refreshHours * 3600000) return hit.row;
 	const owner = key.split("/")[0];
+	// 目录快照可能比上游仓库旧几天。先直接问上游有没有 owner__repo.yml —— 一次请求就能定论
+	const repo = key.split("/")[1];
+	// 文件名里的 owner 大小写跟仓库一致，装的时候钉的小写未必对得上 —— 先试一遍，再拿代码搜索兜底
+	const probe = [...new Set([owner, settings.tokenLogin, ...(settings.owners || []).map((row) => String(row).toLowerCase())].filter(Boolean))].slice(
+		0,
+		3,
+	);
+	for (const who of probe) {
+		const early = await listingFromYml(settings, who, repo);
+		if (early) {
+			listingCache.set(key, { row: early, at: Date.now() });
+			return early;
+		}
+	}
+	const searched = await ghOptional(settings, `/search/code?q=repo:${MARKET_REPO}+filename:${repo}.yml`);
+	const path = String(searched?.items?.[0]?.path || "");
+	const match = new RegExp(`^data/plugins/(.+?)__${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.yml$`).exec(path);
+	if (match) {
+		const early = await listingFromYml(settings, match[1], repo);
+		if (early) {
+			listingCache.set(key, { row: early, at: Date.now() });
+			return early;
+		}
+	}
 	const candidates = catalog.plugins.filter((row) => String(row.owner).toLowerCase() === owner).slice(0, 6);
 	let found = null;
 	for (const row of candidates) {
@@ -701,6 +737,9 @@ function buildTrend(settings, catalog) {
 
 async function collect(settings) {
 	settings.githubToken = localToken(settings);
+	if (settings.githubToken && settings.tokenLogin === undefined) {
+		settings.tokenLogin = String((await ghOptional(settings, "/user"))?.login || "").toLowerCase();
+	}
 	const [catalog, profile] = await Promise.all([loadCatalog(settings), readProfile(settings)]);
 	const index = catalogIndex(catalog);
 	const previous = await readState();
