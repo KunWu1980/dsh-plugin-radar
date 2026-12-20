@@ -694,9 +694,61 @@ async function mineEntry(settings, slugOverride, plugin, catalog, index, seen) {
 
 /* ------------------------------------------------------------------ trends */
 
+// 上架时间的分布：周看 12 周、月看 12 个月、年只留最近一年（跨年的窗口就两个柱子）。
+// 数据全部来自目录的 added 字段，不用自己攒历史，也就不存在“补数据”的问题。
+const DAY_MS = 86400000;
+function buildSeries(plugins) {
+	const counts = new Map();
+	for (const item of plugins) {
+		const day = String(item.added || "").slice(0, 10);
+		if (day) counts.set(day, (counts.get(day) || 0) + 1);
+	}
+	const days = [...counts.keys()].sort();
+	const sum = (from, to) => {
+		let total = 0;
+		for (const day of days) {
+			if (day >= from && day < to) total += counts.get(day);
+		}
+		return total;
+	};
+	const iso = (date) => date.toISOString().slice(0, 10);
+	const today = new Date();
+	today.setHours(0, 0, 0, 0);
+
+	const week = [];
+	for (let i = 11; i >= 0; i -= 1) {
+		const start = new Date(today.getTime() - ((today.getDay() + 6) % 7 + i * 7) * DAY_MS);
+		const end = new Date(start.getTime() + 7 * DAY_MS);
+		week.push({ label: `${start.getMonth() + 1}/${start.getDate()}`, count: sum(iso(start), iso(end)) });
+	}
+
+	const month = [];
+	for (let i = 11; i >= 0; i -= 1) {
+		const start = new Date(today.getFullYear(), today.getMonth() - i, 1);
+		const end = new Date(today.getFullYear(), today.getMonth() - i + 1, 1);
+		month.push({ label: `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}`, count: sum(iso(start), iso(end)) });
+	}
+
+	const year = [];
+	const first = new Date(today.getTime() - 365 * DAY_MS);
+	const tomorrow = new Date(today.getTime() + DAY_MS);
+	for (let y = first.getFullYear(); y <= today.getFullYear(); y += 1) {
+		const start = new Date(Math.max(new Date(y, 0, 1).getTime(), first.getTime()));
+		const end = min(new Date(y + 1, 0, 1), tomorrow);
+		year.push({ label: String(y), count: sum(iso(start), iso(end)) });
+	}
+
+	return { week, month, year, retentionDays: 365 };
+}
+
+function min(a, b) {
+	return a.getTime() <= b.getTime() ? a : b;
+}
+
 function buildTrend(settings, catalog) {
 	const cutoff = new Date(Date.now() - settings.trendDays * 86400000).toISOString().slice(0, 10);
 	const withDate = catalog.plugins.filter((item) => item.added);
+	const series = buildSeries(withDate);
 	const fresh = withDate
 		.filter((item) => item.added.slice(0, 10) >= cutoff)
 		.sort((a, b) => b.stars - a.stars || String(b.added).localeCompare(String(a.added)))
@@ -727,6 +779,7 @@ function buildTrend(settings, catalog) {
 		catalogUpdatedAt: catalog.updatedAt,
 		catalogSource: catalog.source,
 		addedCount: withDate.filter((item) => item.added.slice(0, 10) >= cutoff).length,
+		series,
 		added: fresh.map(shape),
 		stars: stars.map(shape),
 		downloads: downloads.map(shape),

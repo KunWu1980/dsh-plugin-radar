@@ -56,7 +56,13 @@ window.__ModuleLoader__.load({
 			kindGit: 'git 固定提交',
 			kindNpm: 'npm',
 			kindLocal: '本地',
-			sectionAdded: '近 {days} 天新上架',
+		sectionAdded: '近 {days} 天新上架',
+		chartShow: '趋势图',
+		chartHide: '收起图表',
+		chartWeek: '周',
+		chartMonth: '月',
+		chartYear: '年',
+		chartHint: '上架数量 · 保留 {n} 天',
 			sectionStars: '星标榜',
 			sectionDownloads: '下载榜',
 			emptyMine: '没有检测到 github: 来源的自有插件。可在插件配置的 extraPlugins 里补充仓库（如 "owner/repo"）。',
@@ -117,7 +123,13 @@ window.__ModuleLoader__.load({
 			kindGit: 'git pin',
 			kindNpm: 'npm',
 			kindLocal: 'local',
-			sectionAdded: 'Added in the last {days} days',
+		sectionAdded: 'Added in the last {days} days',
+		chartShow: 'Chart',
+		chartHide: 'Hide chart',
+		chartWeek: 'Week',
+		chartMonth: 'Month',
+		chartYear: 'Year',
+		chartHint: 'New listings · {n}-day window',
 			sectionStars: 'Top by stars',
 			sectionDownloads: 'Top by downloads',
 			emptyMine: 'No github: plugins found. Add repos (e.g. "owner/repo") to extraPlugins in the plugin config.',
@@ -385,6 +397,64 @@ window.__ModuleLoader__.load({
 			);
 		}
 
+		// 上架节奏图：柱高按本维度最大值归一，标签每两根露一次（12 根全露会挤在一起）
+		function TrendChart({ series, t }) {
+			const scopes = ['week', 'month', 'year'];
+			const [scope, setScope] = React.useState('week');
+			const rows = (series && series[scope]) || [];
+			const max = Math.max(1, ...rows.map((item) => item.count || 0));
+			if (!rows.length) return h('div', { style: { color: C.faint, fontSize: 12, padding: '8px 2px' } }, t('emptyTrend'));
+			return h(
+				'div',
+				{ style: { ...card, marginTop: 6 } },
+				h(
+					'div',
+					{ style: row({ gap: 6, marginBottom: 10, flexWrap: 'wrap' }) },
+					scopes.map((name) =>
+						h(
+							'button',
+							{
+								key: name,
+								type: 'button',
+								onClick: () => setScope(name),
+								style: { ...button(scope === name), padding: '3px 10px', fontSize: 11.5 },
+							},
+							t(name === 'week' ? 'chartWeek' : name === 'month' ? 'chartMonth' : 'chartYear'),
+						),
+					),
+					h('span', { style: { fontSize: 11, color: C.faint, marginLeft: 4 } }, t('chartHint', { n: series?.retentionDays || 365 })),
+				),
+				h(
+					'div',
+					{ style: { ...row({ alignItems: 'flex-end', gap: 4, height: 108, paddingTop: 4 }) } },
+					rows.map((item, i) =>
+						h(
+							'div',
+							{ key: `${scope}-${i}`, style: { flex: '1 1 0', minWidth: 0, ...row({ flexDirection: 'column', justifyContent: 'flex-end', gap: 3 }) } },
+							h('span', { style: { fontSize: 9.5, color: C.faint, lineHeight: 1 } }, item.count ? String(item.count) : ''),
+							h('div', {
+								title: `${item.label} · ${item.count}`,
+								style: {
+									width: '100%',
+									height: `${Math.max(2, Math.round(((item.count || 0) / max) * 74))}px`,
+									background: 'var(--dsw-alias-brand-primary)',
+									borderRadius: 3,
+									opacity: item.count ? 0.85 : 0.25,
+								},
+							}),
+						),
+					),
+				),
+				h(
+					'div',
+					{ style: { ...row({ gap: 4, marginTop: 4 }) } },
+					rows.map((item, i) =>
+						h('span', { key: `${scope}-label-${i}`, style: { flex: '1 1 0', minWidth: 0, fontSize: 9, color: C.faint, textAlign: 'center', overflow: 'hidden', whiteSpace: 'nowrap' } }, rows.length > 6 && i % 2 ? '' : item.label),
+					),
+				),
+			);
+		}
+
 		function RadarPanel(props) {
 			const t = typeof props.t === 'function' ? props.t : (key, params) => {
 				const value = en[key] || key;
@@ -398,6 +468,7 @@ window.__ModuleLoader__.load({
 			const [confirming, setConfirming] = React.useState('');
 			const [publishing, setPublishing] = React.useState('');
 			const [notice, setNotice] = React.useState(null);
+			const [chartOpen, setChartOpen] = React.useState(false);
 			const mounted = React.useRef(true);
 
 			React.useEffect(() => () => { mounted.current = false; }, []);
@@ -586,7 +657,17 @@ window.__ModuleLoader__.load({
 						h(
 							'div',
 							{ key: 'trend' },
-							h('div', { style: { fontSize: 12, color: C.dim, margin: '4px 2px 6px' } }, t('sectionAdded', { days: trend.days || 7 })),
+							h(
+								'div',
+								{ style: row({ justifyContent: 'space-between', margin: '4px 2px 6px', gap: 8 }) },
+								h('div', { style: { fontSize: 12, color: C.dim } }, t('sectionAdded', { days: trend.days || 7 })),
+								h(
+									'button',
+									{ type: 'button', onClick: () => setChartOpen((open) => !open), style: { ...button(chartOpen), padding: '2px 10px', fontSize: 11.5 } },
+									t(chartOpen ? 'chartHide' : 'chartShow'),
+								),
+							),
+							chartOpen ? h(TrendChart, { series: trend.series, t }) : null,
 							h(TrendList, { items: trend.added, t }),
 							h('div', { style: { fontSize: 12, color: C.dim, margin: '14px 2px 6px' } }, t('sectionStars')),
 							h(TrendList, { items: trend.stars, t }),
