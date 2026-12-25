@@ -13,7 +13,9 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { release } from "./lib/publish.mjs";
+import { release, releaseError } from "./lib/publish.mjs";
+import { createPublishGate } from "./lib/publish-gate.mjs";
+import { errorFromException, errorPayload } from "./lib/errors.mjs";
 
 const NS = "plugin-radar";
 const HOME = homedir();
@@ -94,6 +96,11 @@ async function httpJson(url, options = {}) {
 		if (!response.ok) {
 			const error = new Error(`HTTP ${response.status} ${new URL(url).pathname}`);
 			error.status = response.status;
+			const retryAfter = Number(response.headers?.get?.("retry-after"));
+			if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfter = retryAfter;
+			if (response.status === 429 || (response.status === 403 && response.headers?.get?.("x-ratelimit-remaining") === "0")) {
+				error.rateLimited = true;
+			}
 			throw error;
 		}
 		return await response.json();
@@ -866,7 +873,15 @@ function createService(settings) {
 				return report;
 			} catch (error) {
 				if (cached) {
-					memory = { ...cached, stale: true, error: String((error && error.message) || error) };
+					const failure = errorFromException(error);
+					memory = {
+						...cached,
+						stale: true,
+						error: failure.body.message,
+						errorCode: failure.body.code,
+						errorRetryable: failure.body.retryable,
+						errorRetryAfter: failure.body.retryAfter,
+					};
 					return memory;
 				}
 				throw error;
@@ -886,9 +901,9 @@ function createService(settings) {
 async function pushToMarket(settings, service, name) {
 	const profile = await readProfile(settings);
 	const plugin = profile.plugins.find((row) => row.name === name);
-	if (!plugin) return { ok: false, error: `profile 里没有插件 ${name}` };
-	if (!plugin.dir) return { ok: false, error: `找不到 ${name} 的本地目录，无法投稿` };
-	if (!fs.existsSync(plugin.dir)) return { ok: false, error: `目录不存在：${plugin.dir}` };
+	if (!plugin) return errorPayload("not_found", `profile 里没有插件 ${name}`);
+	if (!plugin.dir) return errorPayload("publish_invalid", `找不到 ${name} 的本地目录，无法投稿`);
+	if (!fs.existsSync(plugin.dir)) return errorPayload("publish_invalid", `目录不存在：${plugin.dir}`);
 	const meta = marketMeta(plugin.manifest);
 	// 描述来源：优先 package.json 的 dsh.market.en，其次仓库的英文简介
 	let en = meta.en;
@@ -896,7 +911,7 @@ async function pushToMarket(settings, service, name) {
 		const info = await ghOptional(settings, `/repos/${plugin.repoSlug}`);
 		en = String(info?.description || "").trim();
 	}
-	if (!en) return { ok: false, error: "没有可用的市场描述：在 package.json 的 dsh.market.en 写一句英文，或给仓库补一句英文简介" };
+	if (!en) return errorPayload("publish_invalid", "没有可用的市场描述：在 package.json 的 dsh.market.en 写一句英文，或给仓库补一句英文简介");
 	// 已收录的条目要改原来的 yml（仓库改过名时文件还是旧名），不能按新名另建一条
 	const catalog = await loadCatalog(settings);
 	const listing = await findListing(settings, catalog, catalogIndex(catalog), plugin.repoSlug || "");
@@ -917,13 +932,15 @@ async function pushToMarket(settings, service, name) {
 	// 新开 PR 与「PR 已存在」两种输出都带同一个链接，直接按 URL 抓
 	const match = /https:\/\/github\.com\/awesome-dsh-plugin\/awesome-dsh-plugin\/pull\/\d+/.exec(result.output);
 	service.summary({ force: true }).catch(() => null);
-	return {
-		ok: result.ok,
+	const base = {
 		repo: `${repo}（category ${category}）`,
 		pr: match ? match[0] : null,
 		output: result.output.split("\n").slice(-6).join("\n"),
-		error: result.ok ? null : result.error,
 	};
+	if (result.ok) return { ok: true, ...base, error: null };
+	// A timed-out/killed child may already have created the branch/release/PR.
+	// Return a retryable "unknown outcome" instead of a definite failure.
+	return { ...releaseError(result), ...base };
 }
 
 /* ------------------------------------------------------------------ digest */
@@ -974,13 +991,14 @@ function digest(report, limit = 5) {
 
 export const inject = ["tools"];
 
-function jsonResponse(value, status = 200) {
-	return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+function jsonResponse(value, status = 200, headers = {}) {
+	return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
 }
 
 export function apply(ctx, config) {
 	const settings = readConfig(config);
 	const service = createService(settings);
+	const publishGate = createPublishGate();
 
 	ctx.effect(() => {
 		let stopped = false;
@@ -1004,7 +1022,8 @@ export function apply(ctx, config) {
 						try {
 							return jsonResponse(await service.summary());
 						} catch (error) {
-							return jsonResponse({ ok: false, error: String((error && error.message) || error) }, 500);
+							const failure = errorFromException(error);
+							return jsonResponse(failure.body, failure.status);
 						}
 					},
 				}),
@@ -1018,7 +1037,8 @@ export function apply(ctx, config) {
 						try {
 							return jsonResponse(await service.summary({ force: true }));
 						} catch (error) {
-							return jsonResponse({ ok: false, error: String((error && error.message) || error) }, 500);
+							const failure = errorFromException(error);
+							return jsonResponse(failure.body, failure.status);
 						}
 					},
 				}),
@@ -1029,19 +1049,48 @@ export function apply(ctx, config) {
 					methods: ["POST"],
 					requestBody: "buffered",
 					fetch: async (request) => {
-						let body = {};
+						let body = null;
 						try {
 							body = await request.json();
 						} catch {
-							body = {};
+							return jsonResponse(errorPayload("bad_request", "Request body must be valid JSON"), 400);
 						}
-						const name = String(body.name || "").trim();
-						if (!name) return jsonResponse({ ok: false, error: "缺少插件名" }, 400);
+						const name = typeof body?.name === "string" ? body.name.trim() : "";
+						if (!name) return jsonResponse(errorPayload("bad_request", "Missing plugin name"), 400);
+						const idempotencyKey = typeof body?.idempotencyKey === "string" ? body.idempotencyKey.trim().slice(0, 200) : "";
 						try {
-							const result = await pushToMarket(settings, service, name);
-							return jsonResponse(result, result.ok ? 200 : 400);
+							const outcome = await publishGate.run(name, idempotencyKey, () => pushToMarket(settings, service, name));
+							if (outcome.state === "conflict") {
+								if (outcome.reason === "key_reuse") {
+									return jsonResponse(
+										errorPayload("idempotency_conflict", "This idempotency key already belongs to a different submission", { retryable: false }),
+										409,
+									);
+								}
+								return jsonResponse(
+									errorPayload("publish_in_progress", `A submission for ${name} is already in progress`, {
+										retryable: true,
+										retryAfter: outcome.retryAfter,
+									}),
+									409,
+									{ "retry-after": String(outcome.retryAfter || 5) },
+								);
+							}
+							const result = outcome.value;
+							if (result && result.ok) return jsonResponse(result, 200);
+							const code = result && result.code ? result.code : "publish_failed";
+							const status = code === "not_found" ? 404 : code === "publish_invalid" ? 422 : code === "publish_failed" ? 502 : code === "timeout" ? 504 : 400;
+							const payload = {
+								...(result || {}),
+								...errorPayload(code, (result && (result.message || result.error)) || "Submission failed", {
+									retryable: result?.retryable === true,
+									retryAfter: result?.retryAfter,
+								}),
+							};
+							return jsonResponse(payload, status);
 						} catch (error) {
-							return jsonResponse({ ok: false, error: String((error && error.message) || error) }, 500);
+							const failure = errorFromException(error);
+							return jsonResponse(failure.body, failure.status);
 						}
 					},
 				}),

@@ -1,10 +1,13 @@
 {
 	"name": "dsh-plugin-radar",
-	"version": "0.2.5",
+	"version": "0.3.0",
 	"private": true,
 	"type": "module",
 	"description": "One-pane daily radar for DSH plugins: your own plugins' stars, releases and market comments, pending updates for installed plugins, and ecosystem trends",
 	"license": "MIT",
+	"scripts": {
+		"test": "node --test test/client.test.mjs test/publish-gate.test.mjs test/static.test.mjs"
+	},
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/KunWu1980/dsh-plugin-radar.git"

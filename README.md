@@ -107,13 +107,15 @@ node test/harness.mjs
 }
 ```
 
-图标放 `assets/icon-180.png`（180×180 位图，市场不收 SVG；没有就用你的 GitHub 头像）。然后在雷达「我的插件」里点「推送到市场」——第一次点击是确认，第二次才真正执行。等价命令行：
+图标放 `assets/icon-180.png`（180×180 位图，市场不收 SVG；没有就用你的 GitHub 头像）。然后在雷达「我的插件」里点「投稿到市场」——会先弹出写明插件名与后果的确认对话框，确认后才执行。等价命令行：
 
 ```text
 node --use-system-ca <插件目录>/bin/release.mjs --dir <插件目录> --category tools --en "..." --zh "..." --icon-file <插件目录>/assets/icon-180.png
 ```
 
 提交后雷达的卡片上会出现「市场待审 #PR」。维护者合并、目录重建完成之前，`inCatalog` 仍是 `false`——这是正常的，目录快照有延迟。
+
+投稿请求带幂等键：网络中断或超时时界面会标记「结果尚未确认」，不会自动重发。约 9 分钟内可用原键重试；之后只能刷新对账，或放弃后用新键重新发起。刷新若看到已有待审/已合并/已关闭的投稿，会清掉未确认状态并提示现状。本地发布子进程超时同样算“结果未确认”（不是确定失败），因为 PR/分支可能已经创建。
 
 `link:` 装的（本地开发中）会连代码一起提交；`github:` 装的只有 `node_modules` 快照，所以只投目录条目（`--no-publish`），不会拿快照覆盖仓库里的源码树。
 
@@ -122,7 +124,7 @@ node --use-system-ca <插件目录>/bin/release.mjs --dir <插件目录> --categ
 ## 隐私与安全边界
 
 - 报告缓存 `cache.json`、已读计数 `state.json` 存放在本机 `~/.dsh/plugin-radar/`，不上传任何位置。
-- 平时只发读取请求：GitHub 公共 REST、npm 公共 API、giscus 公共讨论接口。只有你点「推送到市场」时才会写：建库、提交代码、上传图标、开投稿 PR——不写别人的仓库，只在你自己的 fork 跟上游开 PR。
+- 平时只发读取请求：GitHub 公共 REST、npm 公共 API、giscus 公共讨论接口。只有你确认「投稿到市场」时才会写：建库、提交代码、上传图标、开投稿 PR——不写别人的仓库，只在你自己的 fork 跟上游开 PR。
 - 令牌来源只有两个：配置里的 `githubToken`（或环境变量），或本机 `git credential fill` 里 github.com 那条（`useGitCredential: false` 可关）。令牌只放进 `authorization` 头发给 `api.github.com`，不落盘、不进缓存、不打日志。
 - `githubToken` 若填写，仅随请求头发给 `api.github.com`，不写入缓存、不写日志。
 - 读取的 profile `package.json` 与 `node_modules` 只在本机解析，用于版本对比。
@@ -146,13 +148,26 @@ node --use-system-ca <插件目录>/bin/release.mjs --dir <插件目录> --categ
 
 ```sh
 node test/harness.mjs     # 桩 ctx，跑一次真实抓取，打印日报与关键字段
+npm test                  # 离线测试：客户端状态机、发布闸门、错误分类与静态可访问性守卫（不联网）
 node --check index.js client.js
 ```
 
 `test/harness.mjs` 不发网络请求给宿主，只把 `ctx` 打桩，因此可以在没有 Harness 的环境里验证抓取逻辑。欢迎通过 Issue 报告可复现问题，附日志前请去掉个人信息与令牌。
+
+`npm test` 使用 Node 自带测试运行器和一个轻量 React/fetch/时钟替身驱动真实 `client.js`，不联网、不写 profile、不创建 PR。
 
 本项目使用 MIT License。
 
 ## 网络与代理
 
 GitHub 与 npm 在国内访问不稳时，按 Harness 自身的代理设置走；插件不内置镜像。抓取失败的行会显示降级内容，不会让整份报告失败。
+
+## 更新日志
+
+### 0.3.0 — 2026-12-25
+
+- **可访问性**：主导航改为完整 tablist/tab/tabpanel（方向键、Home/End、roving tabIndex）；趋势图提供含零值的数据表与周期选择态；确认投稿使用可访问的 alertdialog，滤镜/刷新清理待确认状态。
+- **状态可靠性**：客户端读写有超时、取消、latest-wins 与安全 busy 计数；投稿全局串行并支持幂等键、同键合并/回放与 409；子进程超时按未确认处理，刷新对账会清理过期 key。
+- **错误恢复与文案**：结构化错误码、按原因本地化的恢复文案，不再一律建议重启；原始详情折叠为诊断；中英文流程动词统一。
+- **视觉与适配**：只使用 14 个公开主题 token；状态色不作正文；字号用 em 并设 12px 地板；KPI/头部可换行、长文本 anywhere、窄窗容器查询；按钮补齐状态样式。
+- **测试**：50 项离线测试通过（含网络超时/取消、并发写锁、幂等、错误分类、ARIA 静态守卫）。
