@@ -420,6 +420,11 @@ async function readProfile(settings) {
 	}
 	const owners = [];
 	for (const plugin of plugins) if (plugin.git && !owners.includes(plugin.git.owner)) owners.push(plugin.git.owner);
+	// 规格可能是 codeload 归档或 npm 包，拿不到 owner；这时用插件自己 manifest 里的 repo 补
+	for (const plugin of plugins) {
+		const owner = String(plugin.repoSlug || "").split("/")[0];
+		if (owner && !owners.includes(owner)) owners.push(owner);
+	}
 	// 同一个人可能有几个账号（个人号 + 小号），查收录时都试一遍
 	settings.owners = owners;
 	for (const plugin of plugins) {
@@ -566,9 +571,17 @@ async function submissionOf(settings, slug, listed) {
 async function describeMine(settings, profile, catalog, index, seen) {
 	const mine = [];
 	const added = new Set();
-	// 账号从 github: 规格里推：同一 owner 的仓库才算「我的」，避免把 fork 来的别人的插件算进来
+	// 「我」是谁：优先用 /user 的登录名（可信），其次 github: 规格里钉的 owner。
+	// 两个都没有时才退化用各插件 manifest 的 owner——那种情况无法分辨，只能宁可多列不可漏。
 	const owners = new Set();
+	if (settings.tokenLogin) owners.add(String(settings.tokenLogin).toLowerCase());
 	for (const plugin of profile.plugins) if (plugin.git) owners.add(plugin.git.owner.toLowerCase());
+	if (!owners.size) {
+		for (const plugin of profile.plugins) {
+			const owner = String(plugin.repoSlug || "").split("/")[0];
+			if (owner) owners.add(owner.toLowerCase());
+		}
+	}
 	for (const plugin of profile.plugins) {
 		const slug = plugin.git ? plugin.git.slug : plugin.repoSlug;
 		// 本地开发、还没推到任何仓库的插件：也列出来，只是 GitHub 那几格是空的
@@ -600,7 +613,7 @@ async function describeMine(settings, profile, catalog, index, seen) {
 			continue;
 		}
 		if (added.has(slug.toLowerCase())) continue;
-		if (!plugin.git && !owners.has(slug.split("/")[0].toLowerCase())) continue;
+		if (!plugin.git && owners.size && !owners.has(slug.split("/")[0].toLowerCase())) continue;
 		added.add(slug.toLowerCase());
 		mine.push(await mineEntry(settings, slug, plugin, catalog, index, seen));
 	}
