@@ -74,7 +74,7 @@ node test/harness.mjs
 
 「我的插件」判定顺序，前一条命中就不再往下走：
 
-1. **`minePlugins` 名单**——名字在里面就一定列，不管装成什么规格、登录哪个账号。
+1. **`minePlugins` 名单**——名字在里面就一定列，不管装成什么规格、登录哪个账号。名单可以写在插件配置里，也可以放在状态目录 `~/.dsh/plugin-radar/mine.json`（`{"plugins": ["dsh-books-plugin"]}`）；后者改完刷新面板即生效，不用重启，配置里的名单优先。
 2. **当前登录账号**——`git credential fill` 里的 github.com 登录名，或配置的 `githubToken` 对应的 `/user`，同 owner 的仓库算自有。这条取代了早先「只看 `github:` 依赖」的写法：那种写法会在依赖改成归档 URL 或 `link:` 后把整张列表清空。
 3. **`github:` 规格里钉的 owner**——没有令牌时用。
 4. **各插件 `package.json` 的 `repository` owner**——前三者都拿不到时退化，此时无法区分你我，只能宁可多列不可漏。

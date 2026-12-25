@@ -49,12 +49,24 @@ function readConfig(input) {
 		useGitCredential: raw.useGitCredential !== false,
 		extraPlugins: extra,
 		minePlugins: mine,
+		minePluginsFromConfig: mine.slice(),
 		profileDir: raw.profileDir || process.env.DSH_PROFILE_DIR || path.join(HOME, ".dsh", "profiles", "desktop"),
 	};
 }
 
 function clamp(value, min, max) {
 	return Math.min(max, Math.max(min, value));
+}
+
+// 名单也可以放插件自己的状态目录（~/.dsh/plugin-radar/mine.json），改完下次刷新即生效，不用重启
+function readMineFile() {
+	try {
+		const data = JSON.parse(fs.readFileSync(path.join(STATE_DIR, "mine.json"), "utf8"));
+		const list = Array.isArray(data) ? data : Array.isArray(data?.plugins) ? data.plugins : [];
+		return list.filter((name) => typeof name === "string" && name.trim()).map((name) => name.trim());
+	} catch {
+		return [];
+	}
 }
 
 // 匿名 60 次/小时不够用：README 里让用户手填令牌太麻烦，本机 git 已经登录过 github.com 时直接借它的
@@ -817,6 +829,9 @@ function buildTrend(settings, catalog) {
 
 async function collect(settings) {
 	settings.githubToken = localToken(settings);
+	// 每次抓取重读一次名单：配置文件里的优先，其次状态目录的 mine.json（改了不用重启）
+	const fromConfig = settings.minePluginsFromConfig || [];
+	settings.minePlugins = fromConfig.length ? fromConfig : readMineFile();
 	if (settings.githubToken && settings.tokenLogin === undefined) {
 		settings.tokenLogin = String((await ghOptional(settings, "/user"))?.login || "").toLowerCase();
 	}
