@@ -37,6 +37,8 @@ const CATALOG_URLS = [
 function readConfig(input) {
 	const raw = input && typeof input === "object" ? input : {};
 	const extra = Array.isArray(raw.extraPlugins) ? raw.extraPlugins.filter((x) => typeof x === "string" && x.trim()) : [];
+	// 写死的自有插件名单：无论装成 link:、github: 还是归档 URL，也无论登录的是哪个账号，都算「我的」
+	const mine = Array.isArray(raw.minePlugins) ? raw.minePlugins.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()) : [];
 	const token = String(raw.githubToken || process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "").trim();
 	return {
 		refreshHours: clamp(Number(raw.refreshHours) || 6, 1, 72),
@@ -46,6 +48,7 @@ function readConfig(input) {
 		githubToken: token,
 		useGitCredential: raw.useGitCredential !== false,
 		extraPlugins: extra,
+		minePlugins: mine,
 		profileDir: raw.profileDir || process.env.DSH_PROFILE_DIR || path.join(HOME, ".dsh", "profiles", "desktop"),
 	};
 }
@@ -582,11 +585,14 @@ async function describeMine(settings, profile, catalog, index, seen) {
 			if (owner) owners.add(owner.toLowerCase());
 		}
 	}
+	// 配置里写死的名单优先于一切推断：装成什么规格、登录哪个账号都不影响
+	const forced = new Set((settings.minePlugins || []).map((name) => String(name).toLowerCase()));
 	for (const plugin of profile.plugins) {
+		const pinned = forced.has(plugin.name.toLowerCase());
 		const slug = plugin.git ? plugin.git.slug : plugin.repoSlug;
 		// 本地开发、还没推到任何仓库的插件：也列出来，只是 GitHub 那几格是空的
 		if (!slug) {
-			if (plugin.kind !== "local") continue;
+			if (plugin.kind !== "local" && !pinned) continue;
 			const key = `local:${plugin.name.toLowerCase()}`;
 			if (added.has(key)) continue;
 			added.add(key);
@@ -605,7 +611,8 @@ async function describeMine(settings, profile, catalog, index, seen) {
 				comments: null,
 				newComments: 0,
 				catalog: null,
-				note: plugin.dir ? `本地开发 · ${path.basename(plugin.dir)}` : "本地开发 · 未匹配仓库",
+				note: pinned ? "名单内 · 未匹配到仓库" : plugin.dir ? `本地开发 · ${path.basename(plugin.dir)}` : "本地开发 · 未匹配仓库",
+				pinned,
 				market: marketMeta(plugin.manifest),
 				pushable: Boolean(plugin.dir),
 				submission: { state: "none", pr: null, url: null, at: null },
@@ -613,7 +620,7 @@ async function describeMine(settings, profile, catalog, index, seen) {
 			continue;
 		}
 		if (added.has(slug.toLowerCase())) continue;
-		if (!plugin.git && owners.size && !owners.has(slug.split("/")[0].toLowerCase())) continue;
+		if (!plugin.git && !pinned && owners.size && !owners.has(slug.split("/")[0].toLowerCase())) continue;
 		added.add(slug.toLowerCase());
 		mine.push(await mineEntry(settings, slug, plugin, catalog, index, seen));
 	}

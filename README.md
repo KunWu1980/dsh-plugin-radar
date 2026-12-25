@@ -69,9 +69,17 @@ node test/harness.mjs
 | `githubToken` | 空 | 也可用环境变量 `GITHUB_TOKEN` / `GH_TOKEN`；不配则每小时 60 次请求 |
 | `useGitCredential` | `true` | 令牌为空时借用本机 `git credential fill` 里 github.com 的登录（5000 次/小时）；不想让插件碰凭据就设 `false` |
 | `extraPlugins` | `[]` | 额外关注的仓库，`"owner/repo"` 或 `"npm:包名"` |
+| `minePlugins` | `[]` | 写死的自有插件名单（包名，如 `["dsh-books-plugin"]`）。装成 `link:`、`github:` 还是归档 URL、登录哪个账号都不影响，名字在名单里就一定出现在「我的插件」 |
 | `profileDir` | `$DSH_PROFILE_DIR` | 要统计的 profile 目录 |
 
-`github:` 形式的依赖会被自动认作自有插件，不用再配 `extraPlugins`。本地 `link:` 安装（开发中的插件）按两条线索找回仓库：先看它自己 `package.json` 里的 `repository` 字段，没有就按包名在已知账号下探一次同名仓库；只认同一个 owner 下的仓库，fork 来的别人插件不会被算进来。两条线索都没有时仍会列出，标「本地开发」，GitHub 那几格留空，不会因为没发布就整条消失。令牌只用于提高 GitHub 限额，不需要任何写权限。
+「我的插件」判定顺序，前一条命中就不再往下走：
+
+1. **`minePlugins` 名单**——名字在里面就一定列，不管装成什么规格、登录哪个账号。
+2. **当前登录账号**——`git credential fill` 里的 github.com 登录名，或配置的 `githubToken` 对应的 `/user`，同 owner 的仓库算自有。这条取代了早先「只看 `github:` 依赖」的写法：那种写法会在依赖改成归档 URL 或 `link:` 后把整张列表清空。
+3. **`github:` 规格里钉的 owner**——没有令牌时用。
+4. **各插件 `package.json` 的 `repository` owner**——前三者都拿不到时退化，此时无法区分你我，只能宁可多列不可漏。
+
+仓库地址的来源：先看插件 `package.json` 的 `repository`，没有就按包名在已知账号下探一次同名仓库。都拿不到时仍会列出，标「本地开发」，GitHub 那几格留空，不会因为没发布就整条消失。令牌只用于提高 GitHub 限额，不需要任何写权限。
 
 ## 典型操作流程
 

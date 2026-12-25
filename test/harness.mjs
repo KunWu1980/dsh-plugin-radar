@@ -15,7 +15,7 @@ const ctx = {
 };
 
 const mod = await import("../index.js");
-mod.apply(ctx, { extraPlugins: [], refreshHours: 6 });
+mod.apply(ctx, { extraPlugins: [], refreshHours: 6, minePlugins: process.env.RADAR_MINE ? process.env.RADAR_MINE.split(",") : [] });
 console.log("routes:", [...captured.routes.keys()], "tools:", captured.tools.map((t) => t.name));
 
 const started = Date.now();
