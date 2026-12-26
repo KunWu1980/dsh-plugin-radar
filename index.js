@@ -1236,7 +1236,9 @@ function digest(report, limit = 5) {
 		if (submission.state === "pending") bits.push(`市场待审 PR#${submission.pr}`);
 		else if (submission.state === "merged") bits.push("市场投稿已合并·等目录重建");
 		else if (submission.state === "closed") bits.push("市场投稿已关闭");
-		else if (entry.repo && entry.inCatalog === false) bits.push("市场未收录");
+		else if (entry.repo && entry.inCatalog === false && entry.installed !== false && !entry.project) bits.push("市场未收录");
+		if (entry.project) bits.push("关联项目");
+		if (entry.installed === false) bits.push("未安装");
 		if (entry.latest) bits.push(`npm ${entry.latest}`);
 		if (entry.release?.tag) bits.push(`release ${entry.release.tag}`);
 		if (entry.comments) bits.push(entry.comments.exists ? `评论 ${entry.comments.count} 条（新 ${entry.newComments}）` : "评论 0 条（暂无讨论）");
