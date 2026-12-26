@@ -879,7 +879,7 @@ test("trend chart exposes pressed periods, an accessible table including zero va
 	h.click(h.byRole("tab")[2]);
 	await h.flush();
 
-	const disclosure = h.buttons().find((button) => button.el.props["aria-expanded"] !== undefined);
+	const disclosure = h.buttons().find((button) => button.el.props["aria-controls"] === "radar-chart-panel");
 	assert.ok(disclosure, "disclosure button exists");
 	assert.equal(disclosure.el.props["aria-expanded"], "false");
 	assert.equal(disclosure.el.props["aria-controls"], "radar-chart-panel");
@@ -891,7 +891,7 @@ test("trend chart exposes pressed periods, an accessible table including zero va
 
 	h.click(disclosure.el);
 	await h.flush();
-	const openDisclosure = h.buttons().find((button) => button.el.props["aria-expanded"] !== undefined);
+	const openDisclosure = h.buttons().find((button) => button.el.props["aria-controls"] === "radar-chart-panel");
 	assert.equal(openDisclosure.el.props["aria-expanded"], "true");
 	assert.equal(h.byId("radar-chart-panel")[0].props.hidden, false);
 
@@ -941,9 +941,84 @@ test("trend chart exposes pressed periods, an accessible table including zero va
 	// Collapse again: linked panel stays in the tree with hidden=true.
 	h.click(openDisclosure.el);
 	await h.flush();
-	const collapsed = h.buttons().find((button) => button.el.props["aria-expanded"] !== undefined);
+	const collapsed = h.buttons().find((button) => button.el.props["aria-controls"] === "radar-chart-panel");
 	assert.equal(collapsed.el.props["aria-expanded"], "false");
 	assert.equal(h.byId("radar-chart-panel")[0].props.hidden, true);
+});
+
+test("workspace scan lets the user confirm projects and optionally associate a GitHub repo", async () => {
+	const scanResponse = {
+		ok: true,
+		root: "D:\\ws",
+		candidates: [
+			{
+				name: "dsh-library-sources",
+				dir: "D:\\ws\\dsh-library-sources",
+				kind: "project",
+				repo: "me/dsh-library-sources",
+				detectedRepo: "me/dsh-library-sources",
+				description: "Library sources",
+				installed: false,
+				inMine: false,
+				linkedRepo: "",
+			},
+			{
+				name: "alpha",
+				dir: "D:\\ws\\alpha",
+				kind: "plugin",
+				repo: "me/alpha",
+				detectedRepo: "me/alpha",
+				description: "Alpha plugin",
+				installed: true,
+				inMine: false,
+				linkedRepo: "",
+			},
+		],
+		scannedAt: new Date().toISOString(),
+	};
+	let savedBody = null;
+	const h = createClientHarness({
+		fetchImpl: router({
+			[SUMMARY]: () => jsonResponse(reportFixture({ scanRoot: "D:\\ws" })),
+			[REFRESH]: () => jsonResponse(reportFixture({ scanRoot: "D:\\ws" })),
+			["POST /api/plugin-radar/scan"]: () => jsonResponse(scanResponse),
+			["POST /api/plugin-radar/mine"]: (_url, init) => {
+				savedBody = JSON.parse(init.body);
+				return jsonResponse({ ok: true, projects: [] });
+			},
+		}),
+	});
+	await h.mount();
+	const scanToggle = h.buttons().find((button) => button.text === "扫描工作区");
+	assert.ok(scanToggle, "scan workspace trigger exists");
+	h.click(scanToggle.el);
+	await h.flush();
+
+	const rootInput = h.byTag("input").find((el) => el.props["aria-label"] === "工作区目录");
+	assert.ok(rootInput, "workspace path input exists");
+	assert.equal(rootInput.props.value, "D:\\ws");
+	h.click(h.buttons().find((button) => button.text === "扫描").el);
+	await h.flush();
+	assert.ok(h.textOf(h.tree).includes("dsh-library-sources"));
+	const repoInput = h.byTag("input").find((el) => el.props["aria-label"] === "dsh-library-sources GitHub 仓库（可选）");
+	assert.ok(repoInput, "optional repo input exists");
+	assert.equal(repoInput.props.value, "me/dsh-library-sources");
+	// The new project is pre-selected; installed candidates stay unchecked.
+	const checkboxes = h.byTag("input").filter((el) => el.props.type === "checkbox");
+	assert.equal(checkboxes.length, 2);
+	assert.equal(checkboxes[0].props.checked, true);
+	assert.equal(checkboxes[1].props.checked, false);
+
+	repoInput.props.onChange({ target: { value: "me/renamed" } });
+	await h.flush();
+	const saveButton = h.buttons().find((button) => button.text === "保存到「我的插件」");
+	assert.ok(saveButton);
+	h.click(saveButton.el);
+	await h.flush();
+	await h.flush();
+	assert.deepEqual(savedBody, {
+		items: [{ name: "dsh-library-sources", dir: "D:\\ws\\dsh-library-sources", repo: "me/renamed" }],
+	});
 });
 
 test("decorative radar icon is hidden from assistive technology", () => {

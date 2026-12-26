@@ -22,6 +22,8 @@ const HOME = homedir();
 const STATE_DIR = path.join(HOME, ".dsh", "plugin-radar");
 const CACHE_FILE = path.join(STATE_DIR, "cache.json");
 const STATE_FILE = path.join(STATE_DIR, "state.json");
+const MINE_FILE = path.join(STATE_DIR, "mine.json");
+const SCAN_FILE = path.join(STATE_DIR, "scan.json");
 const CATALOG_DIR = path.join(HOME, ".dsh", "dsh-market", "catalog-served", "v1");
 const UA = "dsh-plugin-radar";
 const GISCUS_REPO = "awesome-dsh-plugin/awesome-dsh-plugin";
@@ -39,6 +41,7 @@ function readConfig(input) {
 	const extra = Array.isArray(raw.extraPlugins) ? raw.extraPlugins.filter((x) => typeof x === "string" && x.trim()) : [];
 	// 写死的自有插件名单：无论装成 link:、github: 还是归档 URL，也无论登录的是哪个账号，都算「我的」
 	const mine = Array.isArray(raw.minePlugins) ? raw.minePlugins.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()) : [];
+	const mineProjects = Array.isArray(raw.mineProjects) ? raw.mineProjects : [];
 	const token = String(raw.githubToken || process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "").trim();
 	return {
 		refreshHours: clamp(Number(raw.refreshHours) || 6, 1, 72),
@@ -50,6 +53,8 @@ function readConfig(input) {
 		extraPlugins: extra,
 		minePlugins: mine,
 		minePluginsFromConfig: mine.slice(),
+		mineProjects: mineProjects,
+		mineProjectsFromConfig: mineProjects.slice(),
 		profileDir: raw.profileDir || process.env.DSH_PROFILE_DIR || path.join(HOME, ".dsh", "profiles", "desktop"),
 	};
 }
@@ -58,22 +63,75 @@ function clamp(value, min, max) {
 	return Math.min(max, Math.max(min, value));
 }
 
-// 名单也可以放插件自己的状态目录（~/.dsh/plugin-radar/mine.json），改完下次刷新即生效，不用重启
-function readMineFile() {
-	try {
-		const data = JSON.parse(fs.readFileSync(path.join(STATE_DIR, "mine.json"), "utf8"));
-		const list = Array.isArray(data) ? data : Array.isArray(data?.plugins) ? data.plugins : [];
-		return list.filter((name) => typeof name === "string" && name.trim()).map((name) => name.trim());
-	} catch {
-		return [];
+// 名单也可以放插件自己的状态目录（~/.dsh/plugin-radar/mine.json），改完下次刷新即生效，不用重启。
+// 兼容旧格式：字符串是「已安装插件白名单」，对象是用户确认的本地项目（可带 dir / repo）。
+function normalizeMineEntry(raw) {
+	if (typeof raw === "string") {
+		const name = raw.trim();
+		return name ? { name, repo: "", dir: "" } : null;
 	}
+	if (!raw || typeof raw !== "object") return null;
+	const name = String(raw.name || raw.plugin || "").trim();
+	if (!name) return null;
+	const repo = raw.repo ? parseGitSpec(raw.repo)?.slug || "" : "";
+	const rawDir = raw.dir || raw.path || "";
+	const dir = rawDir ? path.resolve(String(rawDir)) : "";
+	return { name, repo, dir };
 }
 
-// 匿名 60 次/小时不够用：README 里让用户手填令牌太麻烦，本机 git 已经登录过 github.com 时直接借它的
+function readMineFile() {
+	const names = [];
+	const projects = [];
+	try {
+		const data = JSON.parse(fs.readFileSync(MINE_FILE, "utf8"));
+		const push = (raw) => {
+			const entry = normalizeMineEntry(raw);
+			if (!entry) return;
+			if (typeof raw === "string" || (!entry.repo && !entry.dir)) names.push(entry.name);
+			else projects.push(entry);
+		};
+		if (Array.isArray(data)) data.forEach(push);
+		else if (data && typeof data === "object") {
+			if (Array.isArray(data.plugins)) data.plugins.forEach(push);
+			if (Array.isArray(data.projects)) data.projects.forEach(push);
+		}
+	} catch {
+		/* 文件不存在或损坏时当作空名单 */
+	}
+	const dedupe = (list, key) => {
+		const seen = new Set();
+		return list.filter((item) => {
+			const k = key(item).toLowerCase();
+			if (!k || seen.has(k)) return false;
+			seen.add(k);
+			return true;
+		});
+	};
+	return {
+		names: dedupe(names, (name) => name),
+		projects: dedupe(projects, (project) => `${project.name}|${project.dir}|${project.repo}`),
+	};
+}
+
+async function writeMineFile(state) {
+	const payload = {
+		comment: "插件雷达「我的插件」名单。plugins 是强制列入的已安装插件名；projects 是本地工作区里确认过的项目（可关联 GitHub 仓库）。改完刷新面板生效，不用重启。",
+		plugins: state.names || [],
+		projects: (state.projects || []).map((item) => ({
+			name: item.name,
+			...(item.dir ? { dir: item.dir } : {}),
+			...(item.repo ? { repo: item.repo } : {}),
+		})),
+	};
+	await fsp.mkdir(path.dirname(MINE_FILE), { recursive: true });
+	await fsp.writeFile(MINE_FILE, JSON.stringify(payload, null, "\t") + "\n", "utf8");
+}
+
+// 匿名 60 次/小时不够用：README 里让用户手填令牌太麻烦，本机 git 已经登录过 github.com 时直接借它的。
+// 用户名一起读：/user 偶发失败时仍知道「我」是谁，不会把别人的插件也算进来或把自己的全漏掉。
 let cachedCredential;
-function localToken(settings) {
-	if (settings.githubToken) return settings.githubToken;
-	if (!settings.useGitCredential) return "";
+function readGitCredential(settings) {
+	if (!settings.useGitCredential) return { token: "", username: "" };
 	if (cachedCredential !== undefined) return cachedCredential;
 	try {
 		const out = execFileSync("git", ["credential", "fill"], {
@@ -82,12 +140,19 @@ function localToken(settings) {
 			windowsHide: true,
 			encoding: "utf8",
 		});
-		const line = String(out).split(/\r?\n/).find((row) => row.startsWith("password="));
-		cachedCredential = line ? line.slice(9).trim() : "";
+		const rows = String(out).split(/\r?\n/);
+		const token = (rows.find((row) => row.startsWith("password=")) || "").slice(9).trim();
+		const username = (rows.find((row) => row.startsWith("username=")) || "").slice(9).trim();
+		cachedCredential = { token, username };
 	} catch {
-		cachedCredential = "";
+		cachedCredential = { token: "", username: "" };
 	}
 	return cachedCredential;
+}
+
+function localToken(settings) {
+	if (settings.githubToken) return settings.githubToken;
+	return readGitCredential(settings).token;
 }
 
 /* -------------------------------------------------------------------- http */
@@ -342,6 +407,8 @@ function parseGitSpec(spec) {
 		.replace(/^https?:\/\/(www\.)?github\.com\//i, "")
 		.replace(/\.git$/i, "")
 		.replace(/^git@github\.com:/i, "");
+	// 远端地址里偶尔会多打一个斜杠（owner//repo.git），不修就整条匹配失败、项目被漏掉
+	value = value.replace(/\/{2,}/g, "/").replace(/^\/+/, "");
 	const match = /^([\w.-]+)\/([\w.-]+)$/.exec(value);
 	return match ? { owner: match[1], repo: match[2], ref: ref.trim(), slug: `${match[1]}/${match[2]}` } : null;
 }
@@ -452,6 +519,107 @@ async function readProfile(settings) {
 		}
 	}
 	return { name: path.basename(dir), dir, total: Object.keys(deps).length, plugins };
+}
+
+async function readManifest(dir) {
+	if (!dir) return null;
+	try {
+		return JSON.parse(await fsp.readFile(path.join(dir, "package.json"), "utf8"));
+	} catch {
+		return null;
+	}
+}
+
+async function readReadmeSummary(dir) {
+	try {
+		const text = await fsp.readFile(path.join(dir, "README.md"), "utf8");
+		for (const raw of text.slice(0, 4096).split(/\r?\n/)) {
+			const line = raw.trim();
+			if (!line || line.startsWith("#") || line.startsWith("```") || line.startsWith(">") || line.startsWith("<")) continue;
+			return line.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").slice(0, 240);
+		}
+	} catch {
+		/* 没 README 就算了 */
+	}
+	return "";
+}
+
+// 扫工作区顶层目录：有 .git、package.json 或 cordis.patch.yml 的目录都列为候选。
+// 不替用户决定是不是插件；勾选并确认后才写入 mine.json，可同时填写或修改关联的 GitHub 仓库。
+async function scanWorkspace(settings, rootInput) {
+	const rawRoot = String(rootInput || "").trim();
+	if (!rawRoot) throw Object.assign(new Error("缺少工作区目录"), { code: "bad_request" });
+	const root = path.resolve(rawRoot);
+	let stat;
+	try {
+		stat = await fsp.stat(root);
+	} catch {
+		throw Object.assign(new Error(`工作区不存在：${root}`), { code: "not_found" });
+	}
+	if (!stat.isDirectory()) throw Object.assign(new Error(`不是目录：${root}`), { code: "bad_request" });
+
+	const [profile, mineFile] = await Promise.all([
+		readProfile(settings).catch(() => ({ plugins: [] })),
+		Promise.resolve(readMineFile()),
+	]);
+	const configured = Array.isArray(settings.mineProjectsFromConfig) ? settings.mineProjectsFromConfig : [];
+	const projects = [...configured.map(normalizeMineEntry).filter(Boolean), ...mineFile.projects];
+	const skip = new Set(["node_modules", ".git"]);
+	const entries = await fsp.readdir(root, { withFileTypes: true });
+	const candidates = [];
+	for (const item of entries) {
+		if (!item.isDirectory() || item.name.startsWith(".") || skip.has(item.name)) continue;
+		const dir = path.join(root, item.name);
+		const manifest = await readManifest(dir);
+		const hasGit = fs.existsSync(path.join(dir, ".git"));
+		const hasPatch = fs.existsSync(path.join(dir, "cordis.patch.yml"));
+		if (!manifest && !hasGit && !hasPatch) continue;
+		const isPlugin = Boolean(manifest?.dsh?.bundle) || hasPatch;
+		const name = String(manifest?.name || item.name);
+		const detectedRepo = repoFromManifest(manifest) || (await repoFromGitConfig(dir)) || "";
+		const linked = projects.find(
+			(project) =>
+				(String(project.name).toLowerCase() === name.toLowerCase() || String(project.name).toLowerCase() === item.name.toLowerCase()) &&
+				(!project.dir || path.resolve(project.dir).toLowerCase() === dir.toLowerCase()),
+		) || projects.find((project) => project.dir && path.resolve(project.dir).toLowerCase() === dir.toLowerCase());
+		const installed = profile.plugins.some(
+			(plugin) => plugin.name.toLowerCase() === name.toLowerCase() || (plugin.dir && path.resolve(plugin.dir).toLowerCase() === dir.toLowerCase()),
+		);
+		const named = mineFile.names.some((item) => item.toLowerCase() === name.toLowerCase());
+		candidates.push({
+			name,
+			dir,
+			kind: isPlugin ? "plugin" : "project",
+			repo: linked?.repo || detectedRepo,
+			detectedRepo,
+			description: String(manifest?.description || (await readReadmeSummary(dir)) || ""),
+			installed,
+			inMine: Boolean(linked) || named,
+			linkedRepo: linked?.repo || "",
+		});
+	}
+	candidates.sort((a, b) => Number(a.installed) - Number(b.installed) || a.name.localeCompare(b.name));
+	return { ok: true, root, candidates, scannedAt: new Date().toISOString() };
+}
+
+async function saveMineProjects(settings, payload) {
+	const current = readMineFile();
+	const remove = new Set(
+		(Array.isArray(payload?.remove) ? payload.remove : []).map((name) => String(name || "").trim().toLowerCase()).filter(Boolean),
+	);
+	let projects = current.projects.filter((item) => !remove.has(String(item.name).toLowerCase()));
+	const items = Array.isArray(payload?.items) ? payload.items : [];
+	for (const raw of items) {
+		const entry = normalizeMineEntry(raw);
+		if (!entry) continue;
+		if (raw?.repo && !entry.repo) throw Object.assign(new Error(`GitHub 仓库格式无效：${raw.repo}（应为 owner/repo）`), { code: "bad_request" });
+		if (entry.dir && !fs.existsSync(entry.dir)) throw Object.assign(new Error(`目录不存在：${entry.dir}`), { code: "not_found" });
+		const existing = projects.findIndex((item) => item.name.toLowerCase() === entry.name.toLowerCase());
+		if (existing >= 0) projects[existing] = entry;
+		else projects.push(entry);
+	}
+	await writeMineFile({ names: current.names, projects });
+	return { ok: true, projects };
 }
 
 async function describeInstalled(settings, profile) {
@@ -598,7 +766,8 @@ async function describeMine(settings, profile, catalog, index, seen) {
 		}
 	}
 	// 配置里写死的名单优先于一切推断：装成什么规格、登录哪个账号都不影响
-	const forced = new Set((settings.minePlugins || []).map((name) => String(name).toLowerCase()));
+	const projectNames = (settings.mineProjects || []).map((project) => String(project.name).toLowerCase());
+	const forced = new Set([...(settings.minePlugins || []), ...projectNames].map((name) => String(name).toLowerCase()));
 	for (const plugin of profile.plugins) {
 		const pinned = forced.has(plugin.name.toLowerCase());
 		const slug = plugin.git ? plugin.git.slug : plugin.repoSlug;
@@ -635,6 +804,55 @@ async function describeMine(settings, profile, catalog, index, seen) {
 		if (!plugin.git && !pinned && owners.size && !owners.has(slug.split("/")[0].toLowerCase())) continue;
 		added.add(slug.toLowerCase());
 		mine.push(await mineEntry(settings, slug, plugin, catalog, index, seen));
+	}
+	const addedNames = new Set(mine.map((entry) => String(entry.name).toLowerCase()));
+	for (const project of settings.mineProjects || []) {
+		if (!project || !project.name || addedNames.has(project.name.toLowerCase())) continue;
+		const manifest = await readManifest(project.dir);
+		const slug = project.repo || (await repoFromGitConfig(project.dir)) || repoFromManifest(manifest) || "";
+		if (slug) {
+			if (added.has(slug.toLowerCase())) continue;
+			const entry = await mineEntry(
+				settings,
+				slug,
+				{ name: project.name, kind: "local", spec: project.dir ? `project:${project.dir}` : "project", repoSlug: slug, dir: project.dir || null, installedVersion: null, enabled: false, manifest },
+				catalog,
+				index,
+				seen,
+			);
+			entry.project = true;
+			entry.installed = false;
+			entry.pushable = false;
+			entry.local = false;
+			entry.note = project.dir ? `本地项目 · 未安装 · ${path.basename(project.dir)}` : "本地项目 · 未安装";
+			added.add(slug.toLowerCase());
+			addedNames.add(project.name.toLowerCase());
+			mine.push(entry);
+		} else {
+			addedNames.add(project.name.toLowerCase());
+			mine.push({
+				name: project.name,
+				repo: "",
+				url: "",
+				local: true,
+				project: true,
+				installed: false,
+				version: null,
+				npm: "",
+				stars: 0,
+				openIssues: 0,
+				downloads: null,
+				description: manifest?.description || "",
+				release: null,
+				comments: null,
+				newComments: 0,
+				catalog: null,
+				note: project.dir ? `本地项目 · 未关联仓库 · ${path.basename(project.dir)}` : "本地项目 · 未关联仓库",
+				market: marketMeta(manifest),
+				pushable: false,
+				submission: { state: "none", pr: null, url: null, at: null },
+			});
+		}
 	}
 	for (const extra of settings.extraPlugins) {
 		if (profile.plugins.some((p) => p.git && p.git.slug.toLowerCase() === extra.toLowerCase())) continue;
@@ -828,12 +1046,24 @@ function buildTrend(settings, catalog) {
 /* --------------------------------------------------------------- gathering */
 
 async function collect(settings) {
-	settings.githubToken = localToken(settings);
+	const credential = readGitCredential(settings);
+	const configuredToken = settings.githubToken || "";
+	settings.githubToken = configuredToken || credential.token;
 	// 每次抓取重读一次名单：配置文件里的优先，其次状态目录的 mine.json（改了不用重启）
 	const fromConfig = settings.minePluginsFromConfig || [];
-	settings.minePlugins = fromConfig.length ? fromConfig : readMineFile();
-	if (settings.githubToken && settings.tokenLogin === undefined) {
-		settings.tokenLogin = String((await ghOptional(settings, "/user"))?.login || "").toLowerCase();
+	const fileMine = readMineFile();
+	settings.minePlugins = fromConfig.length ? fromConfig : fileMine.names;
+	const projectsByName = new Map();
+	for (const item of [...(settings.mineProjectsFromConfig || []).map(normalizeMineEntry).filter(Boolean), ...fileMine.projects]) {
+		projectsByName.set(item.name.toLowerCase(), item);
+	}
+	settings.mineProjects = [...projectsByName.values()];
+	if (!settings.tokenLogin) {
+		if (credential.username && (!configuredToken || configuredToken === credential.token)) {
+			settings.tokenLogin = credential.username.toLowerCase();
+		} else if (settings.githubToken) {
+			settings.tokenLogin = String((await ghOptional(settings, "/user"))?.login || "").toLowerCase();
+		}
 	}
 	const [catalog, profile] = await Promise.all([loadCatalog(settings), readProfile(settings)]);
 	const index = catalogIndex(catalog);
@@ -845,6 +1075,8 @@ async function collect(settings) {
 	]);
 	const trend = buildTrend(settings, catalog);
 	const updates = installed.filter((row) => row.updatable === true);
+	const scanState = await readJson(SCAN_FILE);
+	const scanRoot = scanState?.root || (settings.mineProjects[0]?.dir ? path.dirname(settings.mineProjects[0].dir) : "");
 	const nextSeen = { ...seen };
 	for (const entry of mine) {
 		if (entry.comments && entry.repo) nextSeen[entry.repo] = entry.comments.count;
@@ -862,6 +1094,7 @@ async function collect(settings) {
 		mine,
 		installed,
 		trend,
+		scanRoot,
 		sources: { catalog: catalog.source, catalogUpdatedAt: catalog.updatedAt, githubToken: Boolean(settings.githubToken) },
 	};
 }
@@ -1072,6 +1305,61 @@ export function apply(ctx, config) {
 						try {
 							return jsonResponse(await service.summary({ force: true }));
 						} catch (error) {
+							const failure = errorFromException(error);
+							return jsonResponse(failure.body, failure.status);
+						}
+					},
+				}),
+			);
+			disposers.push(
+				connection.fetch.register({
+					path: "/api/plugin-radar/scan",
+					methods: ["POST"],
+					requestBody: "buffered",
+					fetch: async (request) => {
+						let body = null;
+						try {
+							body = await request.json();
+						} catch {
+							return jsonResponse(errorPayload("bad_request", "Request body must be valid JSON"), 400);
+						}
+						try {
+							const result = await scanWorkspace(settings, body?.root);
+							await writeJson(SCAN_FILE, { root: result.root, at: result.scannedAt });
+							return jsonResponse(result);
+						} catch (error) {
+							if (error?.code === "bad_request" || error?.code === "not_found") {
+								return jsonResponse(errorPayload(error.code, error.message), error.code === "not_found" ? 404 : 400);
+							}
+							const failure = errorFromException(error);
+							return jsonResponse(failure.body, failure.status);
+						}
+					},
+				}),
+			);
+			disposers.push(
+				connection.fetch.register({
+					path: "/api/plugin-radar/mine",
+					methods: ["POST"],
+					requestBody: "buffered",
+					fetch: async (request) => {
+						let body = null;
+						try {
+							body = await request.json();
+						} catch {
+							return jsonResponse(errorPayload("bad_request", "Request body must be valid JSON"), 400);
+						}
+						if (!body || typeof body !== "object" || Array.isArray(body)) {
+							return jsonResponse(errorPayload("bad_request", "Request body must be an object"), 400);
+						}
+						try {
+							const result = await saveMineProjects(settings, body);
+							service.summary({ force: true }).catch(() => null);
+							return jsonResponse(result);
+						} catch (error) {
+							if (error?.code === "bad_request" || error?.code === "not_found") {
+								return jsonResponse(errorPayload(error.code, error.message), error.code === "not_found" ? 404 : 400);
+							}
 							const failure = errorFromException(error);
 							return jsonResponse(failure.body, failure.status);
 						}

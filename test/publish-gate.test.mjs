@@ -316,7 +316,7 @@ test("the real plugin apply() wires the routes and rejects malformed publish bod
 	};
 	const mod = await import("../index.js");
 	const dispose = mod.apply(ctx, { extraPlugins: [], refreshHours: 6 });
-	assert.deepEqual([...routes.keys()].sort(), ["/api/plugin-radar/publish", "/api/plugin-radar/refresh", "/api/plugin-radar/summary"]);
+	assert.deepEqual([...routes.keys()].sort(), ["/api/plugin-radar/mine", "/api/plugin-radar/publish", "/api/plugin-radar/refresh", "/api/plugin-radar/scan", "/api/plugin-radar/summary"]);
 	assert.equal(tools, 1);
 	const publish = routes.get("/api/plugin-radar/publish");
 	assert.deepEqual(publish.methods, ["POST"]);

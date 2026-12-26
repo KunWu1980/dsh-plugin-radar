@@ -51,6 +51,29 @@ window.__ModuleLoader__.load({
 			issuesChip: 'issue {n}',
 			localChip: '本地开发',
 			notListed: '市场未收录',
+			projectChip: '本地项目',
+			notInstalledChip: '未安装',
+			scanOpen: '扫描工作区',
+			scanClose: '收起',
+			scanTitle: '从本地工作区添加项目',
+			scanHint: '扫描结果只是候选：勾选并保存后才会出现在「我的插件」。可给每个项目填写或修改关联的 GitHub 仓库（可留空）。',
+			scanRootLabel: '工作区目录',
+			scanRootPlaceholder: '例如 D:\\我的插件工作区',
+			scanRun: '扫描',
+			scanRunning: '扫描中…',
+			scanEmpty: '没有发现可添加的本地项目。',
+			scanNeedRoot: '请先填写工作区目录。',
+			scanNeedSelection: '请至少勾选一个本地项目。',
+			scanKindPlugin: 'DSH 插件',
+			scanKindProject: '本地项目',
+			scanInstalled: '已安装',
+			scanInMine: '已在名单',
+			scanRepoLabel: 'GitHub 仓库（可选）',
+			scanRepoPlaceholder: 'owner/repo',
+			scanSave: '保存到「我的插件」',
+			scanSaving: '保存中…',
+			scanSaved: '已保存，正在刷新…',
+			scanFailed: '操作失败：{message}',
 			submitMarket: '投稿到市场',
 			updateListing: '更新市场收录',
 			submitBusy: '投稿中…',
@@ -80,7 +103,7 @@ window.__ModuleLoader__.load({
 			chartColCount: '上架数量',
 			sectionStars: '星标榜',
 			sectionDownloads: '下载榜',
-			emptyMine: '没有检测到 github: 来源的自有插件。可在插件配置的 extraPlugins 里补充仓库（如 "owner/repo"）。',
+			emptyMine: '还没有自有插件或本地项目。点上方「扫描工作区」选择目录，确认候选项目并可选关联 GitHub 仓库。',
 			emptyInstalled: '这个 profile 没有第三方插件。',
 			emptyTrend: '目录数据不可用，检查网络或市场缓存。',
 			footerToken: '未配置 GitHub Token，每小时 60 次请求上限；配置后限额 5000。',
@@ -143,6 +166,29 @@ window.__ModuleLoader__.load({
 			issuesChip: '{n} issues',
 			localChip: 'local dev',
 			notListed: 'not listed',
+			projectChip: 'local project',
+			notInstalledChip: 'not installed',
+			scanOpen: 'Scan workspace',
+			scanClose: 'Hide',
+			scanTitle: 'Add projects from a local workspace',
+			scanHint: 'Scan results are only candidates. Tick and save to add them to My plugins. You can also fill in or change an optional GitHub repository for each project.',
+			scanRootLabel: 'Workspace folder',
+			scanRootPlaceholder: 'e.g. D:\\my-plugins',
+			scanRun: 'Scan',
+			scanRunning: 'Scanning…',
+			scanEmpty: 'No local projects found.',
+			scanNeedRoot: 'Enter a workspace folder first.',
+			scanNeedSelection: 'Select at least one local project.',
+			scanKindPlugin: 'DSH plugin',
+			scanKindProject: 'Local project',
+			scanInstalled: 'Installed',
+			scanInMine: 'In list',
+			scanRepoLabel: 'GitHub repo (optional)',
+			scanRepoPlaceholder: 'owner/repo',
+			scanSave: 'Save to My plugins',
+			scanSaving: 'Saving…',
+			scanSaved: 'Saved. Refreshing…',
+			scanFailed: 'Failed: {message}',
 			submitMarket: 'Submit to market',
 			updateListing: 'Update market listing',
 			submitBusy: 'Submitting…',
@@ -172,7 +218,7 @@ window.__ModuleLoader__.load({
 			chartColCount: 'New listings',
 			sectionStars: 'Top by stars',
 			sectionDownloads: 'Top by downloads',
-			emptyMine: 'No github: plugins found. Add repos (e.g. "owner/repo") to extraPlugins in the plugin config.',
+			emptyMine: 'No own plugins or local projects yet. Use "Scan workspace" above to pick a folder, confirm candidates, and optionally link GitHub repositories.',
 			emptyInstalled: 'This profile has no third-party plugins.',
 			emptyTrend: 'Catalog unavailable — check network or the market cache.',
 			footerToken: 'No GitHub token: 60 requests/hour. With one: 5000.',
@@ -281,6 +327,10 @@ window.__ModuleLoader__.load({
 			'.pr-btn-ghost{border-color:transparent;background:transparent;padding:2px 0;min-height:28px;}',
 			'.pr-btn-ghost:hover:not(:disabled){background:transparent;text-decoration:underline;}',
 			'.pr-btn-ghost:active:not(:disabled){background:transparent;transform:none;}',
+			'.pr-input{box-sizing:border-box;width:100%;min-height:28px;padding:5px 8px;font:inherit;font-size:max(0.86em,12px);line-height:1.4;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);}',
+			'.pr-input:focus-visible{outline-offset:2px;}',
+			'.pr-scan-item{display:flex;flex-direction:column;gap:6px;padding:8px 0;border-top:1px solid var(--dsw-alias-border-l1);}',
+			'.pr-scan-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;}',
 			'.pr-overlay{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.48);}',
 			'.pr-dialog{width:min(440px,100%);max-height:calc(100vh - 32px);overflow:auto;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;padding:16px 18px;box-shadow:0 12px 40px rgba(0,0,0,.35);color:var(--dsw-alias-label-primary);}',
 		].join('\n');
@@ -579,7 +629,9 @@ window.__ModuleLoader__.load({
 							entry.url ? h(Ext, { href: entry.url }, h('strong', { style: { fontSize: FS.heading } }, entry.name)) : h('strong', { style: { fontSize: FS.heading } }, entry.name),
 							entry.version ? h(Chip, null, `v${entry.version}`) : null,
 							entry.local ? h(Chip, { tone: 'warn' }, t('localChip')) : null,
-							entry.repo && entry.inCatalog === false ? h(Chip, { tone: 'warn' }, t('notListed')) : null,
+							entry.project ? h(Chip, null, t('projectChip')) : null,
+							entry.installed === false ? h(Chip, null, t('notInstalledChip')) : null,
+							entry.repo && entry.inCatalog === false && entry.installed !== false && !entry.project ? h(Chip, { tone: 'warn' }, t('notListed')) : null,
 							submission.state === 'pending' ? h(Chip, { tone: 'warn' }, t('marketPending', { n: submission.pr || '?' })) : null,
 							submission.state === 'merged' ? h(Chip, { tone: 'ok' }, t('marketMerged')) : null,
 							submission.state === 'closed' ? h(Chip, { tone: 'err' }, t('marketClosed')) : null,
@@ -820,6 +872,232 @@ window.__ModuleLoader__.load({
 
 		/* --------------------------------------------------------------- panel */
 
+		function ScanPanel({ t, initialRoot, onSaved, onClose }) {
+			const [root, setRoot] = React.useState(initialRoot || '');
+			const [busy, setBusy] = React.useState(false);
+			const [saving, setSaving] = React.useState(false);
+			const [error, setError] = React.useState('');
+			const [result, setResult] = React.useState(null);
+			const [selected, setSelected] = React.useState({});
+			const [repos, setRepos] = React.useState({});
+			const aliveRef = React.useRef(true);
+			const reqRef = React.useRef(null);
+
+			React.useEffect(() => {
+				aliveRef.current = true;
+				return () => {
+					aliveRef.current = false;
+					if (reqRef.current) reqRef.current.abort();
+				};
+			}, []);
+
+			React.useEffect(() => {
+				if (!root && initialRoot) setRoot(initialRoot);
+			}, [initialRoot, root]);
+
+			const scan = async () => {
+				if (busy || saving) return;
+				const value = root.trim();
+				if (!value) {
+					setError(t('scanNeedRoot'));
+					return;
+				}
+				setBusy(true);
+				setError('');
+				const req = createRequest(
+					'/api/plugin-radar/scan',
+					{
+						method: 'POST',
+						credentials: 'same-origin',
+						headers: { 'content-type': 'application/json', accept: 'application/json' },
+						body: JSON.stringify({ root: value }),
+					},
+					READ_TIMEOUT_MS,
+				);
+				reqRef.current = req;
+				try {
+					const data = await req.promise;
+					if (!aliveRef.current) return;
+					setResult(data);
+					const nextSelected = {};
+					const nextRepos = {};
+					for (const candidate of data.candidates || []) {
+						nextSelected[candidate.name] = !candidate.inMine && !candidate.installed;
+						nextRepos[candidate.name] = candidate.repo || '';
+					}
+					setSelected(nextSelected);
+					setRepos(nextRepos);
+				} catch (err) {
+					if (aliveRef.current && !(err && err.code === 'aborted')) {
+						setError(t('scanFailed', { message: (err && (err.detail || err.message)) || String(err) }));
+					}
+				} finally {
+					if (reqRef.current === req) reqRef.current = null;
+					if (aliveRef.current) setBusy(false);
+				}
+			};
+
+			const save = async () => {
+				if (busy || saving || !result) return;
+				const items = (result.candidates || [])
+					.filter((candidate) => selected[candidate.name])
+					.map((candidate) => ({ name: candidate.name, dir: candidate.dir, repo: (repos[candidate.name] || '').trim() }));
+				if (!items.length) {
+					setError(t('scanNeedSelection'));
+					return;
+				}
+				setSaving(true);
+				setError('');
+				const req = createRequest(
+					'/api/plugin-radar/mine',
+					{
+						method: 'POST',
+						credentials: 'same-origin',
+						headers: { 'content-type': 'application/json', accept: 'application/json' },
+						body: JSON.stringify({ items }),
+					},
+					READ_TIMEOUT_MS,
+				);
+				reqRef.current = req;
+				try {
+					await req.promise;
+					if (!aliveRef.current) return;
+					setResult((previous) =>
+						previous
+							? {
+									...previous,
+									candidates: (previous.candidates || []).map((candidate) =>
+										selected[candidate.name]
+											? {
+													...candidate,
+													inMine: true,
+													linkedRepo: (repos[candidate.name] || '').trim(),
+													repo: (repos[candidate.name] || '').trim() || candidate.detectedRepo || '',
+												}
+											: candidate,
+									),
+								}
+							: previous,
+					);
+					if (typeof onSaved === 'function') onSaved();
+				} catch (err) {
+					if (aliveRef.current && !(err && err.code === 'aborted')) {
+						setError(t('scanFailed', { message: (err && (err.detail || err.message)) || String(err) }));
+					}
+				} finally {
+					if (reqRef.current === req) reqRef.current = null;
+					if (aliveRef.current) setSaving(false);
+				}
+			};
+
+			const candidates = (result && result.candidates) || [];
+			return h(
+				'div',
+				{ style: { ...card, marginBottom: 10 }, role: 'region', 'aria-label': t('scanTitle') },
+				h(
+					'div',
+					{ style: row({ justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }) },
+					h('strong', { style: { fontSize: FS.heading } }, t('scanTitle')),
+					h('button', { type: 'button', className: 'pr-btn pr-btn-ghost', onClick: onClose }, t('scanClose')),
+				),
+				h('p', { style: { margin: '4px 0 8px', fontSize: FS.small, color: C.dim } }, t('scanHint')),
+				h('label', { style: { display: 'block', fontSize: FS.small, color: C.text, marginBottom: 4 } }, t('scanRootLabel')),
+				h(
+					'div',
+					{ style: row({ gap: 8, flexWrap: 'wrap' }) },
+					h('input', {
+						className: 'pr-input',
+						style: { flex: '1 1 260px', width: 'auto' },
+						type: 'text',
+						value: root,
+						placeholder: t('scanRootPlaceholder'),
+						'aria-label': t('scanRootLabel'),
+						onChange: (event) => setRoot(event.target.value),
+						onKeyDown: (event) => {
+							if (event.key === 'Enter') scan();
+						},
+						disabled: busy || saving,
+					}),
+					h(
+						'button',
+						{
+							type: 'button',
+							className: 'pr-btn pr-btn-primary',
+							onClick: scan,
+							disabled: busy || saving,
+							'aria-busy': busy ? 'true' : 'false',
+						},
+						busy ? t('scanRunning') : t('scanRun'),
+					),
+				),
+				error ? h('div', { role: 'alert', style: { fontSize: FS.small, color: C.text, marginTop: 6 } }, error) : null,
+				result
+					? candidates.length
+						? h(
+								'div',
+								{ style: { marginTop: 8 } },
+								h('div', { style: { fontSize: FS.small, color: C.dim, marginBottom: 4 } }, result.root),
+								candidates.map((candidate) =>
+									h(
+										'div',
+										{ key: candidate.name, className: 'pr-scan-item' },
+										h(
+											'div',
+											{ className: 'pr-scan-row' },
+											h(
+												'label',
+												{ style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
+												h('input', {
+													type: 'checkbox',
+													checked: Boolean(selected[candidate.name]),
+													onChange: (event) =>
+														setSelected((previous) => ({ ...previous, [candidate.name]: event.target.checked })),
+													disabled: saving,
+												}),
+												h('strong', { style: { fontSize: FS.small } }, candidate.name),
+											),
+											h(Chip, null, candidate.kind === 'plugin' ? t('scanKindPlugin') : t('scanKindProject')),
+											candidate.installed ? h(Chip, null, t('scanInstalled')) : h(Chip, null, t('notInstalledChip')),
+											candidate.inMine ? h(Chip, { tone: 'ok' }, t('scanInMine')) : null,
+										),
+										candidate.description
+											? h('div', { style: { fontSize: FS.small, color: C.dim } }, candidate.description)
+											: null,
+										h('div', { style: { fontSize: FS.tiny, color: C.dim } }, candidate.dir),
+										h('label', { style: { display: 'block', fontSize: FS.small, color: C.text } }, t('scanRepoLabel')),
+										h('input', {
+											className: 'pr-input',
+											type: 'text',
+											value: repos[candidate.name] || '',
+											placeholder: t('scanRepoPlaceholder'),
+											'aria-label': `${candidate.name} ${t('scanRepoLabel')}`,
+											onChange: (event) =>
+												setRepos((previous) => ({ ...previous, [candidate.name]: event.target.value })),
+											disabled: saving,
+										}),
+									),
+								),
+								h(
+									'div',
+									{ style: row({ justifyContent: 'flex-end', marginTop: 8 }) },
+									h(
+										'button',
+										{
+											type: 'button',
+											className: 'pr-btn pr-btn-primary',
+											onClick: save,
+											disabled: busy || saving,
+											'aria-busy': saving ? 'true' : 'false',
+										},
+										saving ? t('scanSaving') : t('scanSave'),
+									),
+								),
+							)
+						: h('div', { style: { fontSize: FS.small, color: C.dim, marginTop: 8 } }, t('scanEmpty'))
+					: null,
+			);
+		}
+
 		function RadarPanel(props) {
 			const t = typeof props.t === 'function' ? props.t : (key, params) => {
 				const value = en[key] || key;
@@ -838,6 +1116,7 @@ window.__ModuleLoader__.load({
 			const [notice, setNotice] = React.useState(null);
 			const [uncertain, setUncertain] = React.useState(() => readStoredAttempts());
 			const [chartOpen, setChartOpen] = React.useState(false);
+			const [scanOpen, setScanOpen] = React.useState(false);
 			const [announce, setAnnounce] = React.useState('');
 
 			const aliveRef = React.useRef(true);
@@ -1345,6 +1624,34 @@ window.__ModuleLoader__.load({
 				const minePanel = h(
 					'div',
 					{ key: 'mine', role: 'tabpanel', id: 'radar-panel-mine', 'aria-labelledby': 'radar-tab-mine', tabIndex: 0, hidden: tab !== 'mine' },
+					h(
+						'div',
+						{ style: row({ justifyContent: 'flex-end', marginBottom: 10 }) },
+						h(
+							'button',
+							{
+								type: 'button',
+								className: 'pr-btn',
+								onClick: () => setScanOpen((open) => !open),
+								'aria-expanded': scanOpen ? 'true' : 'false',
+								'aria-controls': 'radar-scan-panel',
+							},
+							t('scanOpen'),
+						),
+					),
+					h(
+						'div',
+						{ id: 'radar-scan-panel', hidden: !scanOpen },
+						scanOpen
+							? h(ScanPanel, {
+									key: 'scan-panel',
+									t,
+									initialRoot: report.scanRoot || '',
+									onSaved: () => load(true),
+									onClose: () => setScanOpen(false),
+								})
+							: null,
+					),
 					mine.length
 						? mine.map((entry, i) =>
 								h(MineCard, {
