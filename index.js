@@ -71,9 +71,11 @@ function normalizeMineEntry(raw) {
 		return name ? { name, repo: "", dir: "" } : null;
 	}
 	if (!raw || typeof raw !== "object") return null;
-	const name = String(raw.name || raw.plugin || "").trim();
-	if (!name) return null;
 	const repo = raw.repo ? parseGitSpec(raw.repo)?.slug || "" : "";
+	let name = String(raw.name || raw.plugin || "").trim();
+	// 直接关联 GitHub 仓库时可以不填名字，用仓库名当显示名
+	if (!name && repo) name = repo.split("/")[1];
+	if (!name) return null;
 	const rawDir = raw.dir || raw.path || "";
 	const dir = rawDir ? path.resolve(String(rawDir)) : "";
 	return { name, repo, dir };
@@ -824,7 +826,7 @@ async function describeMine(settings, profile, catalog, index, seen) {
 			entry.installed = false;
 			entry.pushable = false;
 			entry.local = false;
-			entry.note = project.dir ? `本地项目 · 未安装 · ${path.basename(project.dir)}` : "本地项目 · 未安装";
+			entry.note = project.dir ? `本地项目 · 未安装 · ${path.basename(project.dir)}` : "关联仓库 · 未安装";
 			added.add(slug.toLowerCase());
 			addedNames.add(project.name.toLowerCase());
 			mine.push(entry);

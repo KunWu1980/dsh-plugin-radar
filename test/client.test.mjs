@@ -1021,6 +1021,34 @@ test("workspace scan lets the user confirm projects and optionally associate a G
 	});
 });
 
+test("a GitHub repository outside the workspace can be linked directly", async () => {
+	let savedBody = null;
+	const h = createClientHarness({
+		fetchImpl: router({
+			[SUMMARY]: () => jsonResponse(reportFixture()),
+			[REFRESH]: () => jsonResponse(reportFixture()),
+			["POST /api/plugin-radar/mine"]: (_url, init) => {
+				savedBody = JSON.parse(init.body);
+				return jsonResponse({ ok: true, projects: [] });
+			},
+		}),
+	});
+	await h.mount();
+	const scanToggle = h.buttons().find((button) => button.text === "扫描工作区");
+	h.click(scanToggle.el);
+	await h.flush();
+	const repoInput = h.byTag("input").find((el) => el.props["aria-label"] === "或直接关联 GitHub 仓库（owner/repo）");
+	assert.ok(repoInput, "direct repository input exists");
+	repoInput.props.onChange({ target: { value: "me/awesome-dsh-plugin" } });
+	await h.flush();
+	const addButton = h.buttons().find((button) => button.text === "添加仓库");
+	assert.ok(addButton);
+	h.click(addButton.el);
+	await h.flush();
+	await h.flush();
+	assert.deepEqual(savedBody, { items: [{ repo: "me/awesome-dsh-plugin" }] });
+});
+
 test("decorative radar icon is hidden from assistive technology", () => {
 	const h = createClientHarness({ fetchImpl: () => new Promise(() => {}) });
 	assert.equal(typeof h.iconComponent, "function");

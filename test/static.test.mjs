@@ -150,7 +150,7 @@ test("global chrome: SVG icon is decorative and package/test metadata stays vali
 	const svg = icon.slice(0, icon.indexOf("return {"));
 	assert.ok(svg.includes("'aria-hidden': 'true'"));
 	assert.ok(svg.includes("focusable: 'false'"));
-	assert.equal(pkg.version, "0.4.0", "release version bumped with the design-baseline changes");
+	assert.equal(pkg.version, "0.4.1", "release version bumped with the design-baseline changes");
 	assert.equal(pkg.dependencies, undefined, "no runtime dependency was added");
 	assert.ok(pkg.scripts && pkg.scripts.test, "npm test is wired");
 	for (const file of ["lib/errors.mjs", "lib/publish-gate.mjs", "index.js"]) assert.ok(pkg.files.includes(file) || pkg.files.includes("lib/*.mjs"), `${file} ships`);

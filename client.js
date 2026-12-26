@@ -51,12 +51,12 @@ window.__ModuleLoader__.load({
 			issuesChip: 'issue {n}',
 			localChip: '本地开发',
 			notListed: '市场未收录',
-			projectChip: '本地项目',
+			projectChip: '关联项目',
 			notInstalledChip: '未安装',
 			scanOpen: '扫描工作区',
 			scanClose: '收起',
-			scanTitle: '从本地工作区添加项目',
-			scanHint: '扫描结果只是候选：勾选并保存后才会出现在「我的插件」。可给每个项目填写或修改关联的 GitHub 仓库（可留空）。',
+			scanTitle: '添加本地项目或 GitHub 仓库',
+			scanHint: '扫描指定工作区列出本地候选；也可直接填 owner/repo 关联 GitHub 仓库（无需本地目录）。候选勾选并保存后才会出现在「我的插件」，每个项目可填写或修改关联仓库（可留空）。',
 			scanRootLabel: '工作区目录',
 			scanRootPlaceholder: '例如 D:\\我的插件工作区',
 			scanRun: '扫描',
@@ -70,6 +70,10 @@ window.__ModuleLoader__.load({
 			scanInMine: '已在名单',
 			scanRepoLabel: 'GitHub 仓库（可选）',
 			scanRepoPlaceholder: 'owner/repo',
+			scanDirectRepoLabel: '或直接关联 GitHub 仓库（owner/repo）',
+			scanDirectRepoPlaceholder: 'owner/repo，例如 KunWu1980/awesome-dsh-plugin',
+			scanAddRepo: '添加仓库',
+			scanNeedRepo: '请填写 GitHub 仓库（owner/repo）。',
 			scanSave: '保存到「我的插件」',
 			scanSaving: '保存中…',
 			scanSaved: '已保存，正在刷新…',
@@ -166,12 +170,12 @@ window.__ModuleLoader__.load({
 			issuesChip: '{n} issues',
 			localChip: 'local dev',
 			notListed: 'not listed',
-			projectChip: 'local project',
+			projectChip: 'linked project',
 			notInstalledChip: 'not installed',
 			scanOpen: 'Scan workspace',
 			scanClose: 'Hide',
-			scanTitle: 'Add projects from a local workspace',
-			scanHint: 'Scan results are only candidates. Tick and save to add them to My plugins. You can also fill in or change an optional GitHub repository for each project.',
+			scanTitle: 'Add local projects or a GitHub repository',
+			scanHint: 'Scan a workspace for local candidates, or enter owner/repo to link a GitHub repository directly (no local folder needed). Tick and save candidates to add them to My plugins; each project can have an optional GitHub repository.',
 			scanRootLabel: 'Workspace folder',
 			scanRootPlaceholder: 'e.g. D:\\my-plugins',
 			scanRun: 'Scan',
@@ -185,6 +189,10 @@ window.__ModuleLoader__.load({
 			scanInMine: 'In list',
 			scanRepoLabel: 'GitHub repo (optional)',
 			scanRepoPlaceholder: 'owner/repo',
+			scanDirectRepoLabel: 'Or link a GitHub repository directly (owner/repo)',
+			scanDirectRepoPlaceholder: 'owner/repo, e.g. KunWu1980/awesome-dsh-plugin',
+			scanAddRepo: 'Add repository',
+			scanNeedRepo: 'Enter a GitHub repository (owner/repo).',
 			scanSave: 'Save to My plugins',
 			scanSaving: 'Saving…',
 			scanSaved: 'Saved. Refreshing…',
@@ -880,6 +888,7 @@ window.__ModuleLoader__.load({
 			const [result, setResult] = React.useState(null);
 			const [selected, setSelected] = React.useState({});
 			const [repos, setRepos] = React.useState({});
+			const [directRepo, setDirectRepo] = React.useState('');
 			const aliveRef = React.useRef(true);
 			const reqRef = React.useRef(null);
 
@@ -990,6 +999,42 @@ window.__ModuleLoader__.load({
 				}
 			};
 
+			// 工作区里没有的项目（比如 GitHub 上单独的仓库）可以直接按 owner/repo 关联
+			const addDirect = async () => {
+				if (busy || saving) return;
+				const value = directRepo.trim();
+				if (!value) {
+					setError(t('scanNeedRepo'));
+					return;
+				}
+				setSaving(true);
+				setError('');
+				const req = createRequest(
+					'/api/plugin-radar/mine',
+					{
+						method: 'POST',
+						credentials: 'same-origin',
+						headers: { 'content-type': 'application/json', accept: 'application/json' },
+						body: JSON.stringify({ items: [{ repo: value }] }),
+					},
+					READ_TIMEOUT_MS,
+				);
+				reqRef.current = req;
+				try {
+					await req.promise;
+					if (!aliveRef.current) return;
+					setDirectRepo('');
+					if (typeof onSaved === 'function') onSaved();
+				} catch (err) {
+					if (aliveRef.current && !(err && err.code === 'aborted')) {
+						setError(t('scanFailed', { message: (err && (err.detail || err.message)) || String(err) }));
+					}
+				} finally {
+					if (reqRef.current === req) reqRef.current = null;
+					if (aliveRef.current) setSaving(false);
+				}
+			};
+
 			const candidates = (result && result.candidates) || [];
 			return h(
 				'div',
@@ -1028,6 +1073,39 @@ window.__ModuleLoader__.load({
 							'aria-busy': busy ? 'true' : 'false',
 						},
 						busy ? t('scanRunning') : t('scanRun'),
+					),
+				),
+				h(
+					'div',
+					{ style: { marginTop: 10 } },
+					h('label', { style: { display: 'block', fontSize: FS.small, color: C.text, marginBottom: 4 } }, t('scanDirectRepoLabel')),
+					h(
+						'div',
+						{ style: row({ gap: 8, flexWrap: 'wrap' }) },
+						h('input', {
+							className: 'pr-input',
+							style: { flex: '1 1 260px', width: 'auto' },
+							type: 'text',
+							value: directRepo,
+							placeholder: t('scanDirectRepoPlaceholder'),
+							'aria-label': t('scanDirectRepoLabel'),
+							onChange: (event) => setDirectRepo(event.target.value),
+							onKeyDown: (event) => {
+								if (event.key === 'Enter') addDirect();
+							},
+							disabled: busy || saving,
+						}),
+						h(
+							'button',
+							{
+								type: 'button',
+								className: 'pr-btn',
+								onClick: addDirect,
+								disabled: busy || saving,
+								'aria-busy': saving ? 'true' : 'false',
+							},
+							t('scanAddRepo'),
+						),
 					),
 				),
 				error ? h('div', { role: 'alert', style: { fontSize: FS.small, color: C.text, marginTop: 6 } }, error) : null,
