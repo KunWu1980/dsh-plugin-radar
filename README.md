@@ -193,3 +193,5 @@ GitHub 与 npm 在国内访问不稳时，按 Harness 自身的代理设置走�
 - **错误恢复与文案**：结构化错误码、按原因本地化的恢复文案，不再一律建议重启；原始详情折叠为诊断；中英文流程动词统一。
 - **视觉与适配**：只使用 14 个公开主题 token；状态色不作正文；字号用 em 并设 12px 地板；KPI/头部可换行、长文本 anywhere、窄窗容器查询；按钮补齐状态样式。
 - **测试**：50 项离线测试通过（含网络超时/取消、并发写锁、幂等、错误分类、ARIA 静态守卫）。
+
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
