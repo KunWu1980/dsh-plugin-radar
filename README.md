@@ -184,6 +184,8 @@ node --check index.js client.js
 
 GitHub 与 npm 在国内访问不稳时，按 Harness 自身的代理设置走；插件不内置镜像。抓取失败的行会显示降级内容，不会让整份报告失败。
 
+本机开了 TLS 接管型加速器（如 Steam++，把 GitHub 域名指到 127.0.0.1）时，DSH 宿主进程若未带 `--use-system-ca`，Node 默认 CA 不信任系统根证书会导致所有 GitHub 请求失败。插件启动时会把系统根证书追加到当前进程默认 CA 集合（`tls.getCACertificates('system')` → `tls.setDefaultCACertificates`），不关闭证书校验，也不需要重启 DSH。
+
 ## 更新日志
 
 ### 0.3.0 — 2026-12-25

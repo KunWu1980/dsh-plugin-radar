@@ -151,7 +151,7 @@ test("global chrome: SVG icon is decorative and package/test metadata stays vali
 	const svg = icon.slice(0, icon.indexOf("return {"));
 	assert.ok(svg.includes("'aria-hidden': 'true'"));
 	assert.ok(svg.includes("focusable: 'false'"));
-	assert.equal(pkg.version, "0.4.3", "release version bumped with the design-baseline changes");
+	assert.equal(pkg.version, "0.4.4", "release version bumped with the design-baseline changes");
 	assert.equal(pkg.dependencies, undefined, "no runtime dependency was added");
 	assert.ok(pkg.scripts && pkg.scripts.test, "npm test is wired");
 	for (const file of ["lib/errors.mjs", "lib/publish-gate.mjs", "index.js"]) assert.ok(pkg.files.includes(file) || pkg.files.includes("lib/*.mjs"), `${file} ships`);
@@ -200,4 +200,11 @@ test("codeload archive specs resolve owner/repo and pinned sha without network o
 	assert.equal(archive.ref, "0dee96b7af249f42b0247149ec6612f7f72a38d5");
 	assert.equal(parseGitSpec("github:owner/repo#abc123").slug, "owner/repo");
 	assert.equal(parseGitSpec("https://github.com/owner//repo.git").slug, "owner/repo");
+});
+
+test("host augments the default CA store with system roots for local TLS interception", () => {
+	assert.ok(index.includes('import * as tls from "node:tls"'));
+	assert.ok(index.includes('tls.getCACertificates("system")'));
+	assert.ok(index.includes("tls.setDefaultCACertificates(merged)"));
+	assert.ok(index.includes("trustSystemCertificates();"));
 });

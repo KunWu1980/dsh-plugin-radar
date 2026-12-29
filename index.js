@@ -13,6 +13,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
+import * as tls from "node:tls";
 import { release, releaseError } from "./lib/publish.mjs";
 import { createPublishGate } from "./lib/publish-gate.mjs";
 import { errorFromException, errorPayload } from "./lib/errors.mjs";
@@ -61,6 +62,25 @@ function readConfig(input) {
 
 function clamp(value, min, max) {
 	return Math.min(max, Math.max(min, value));
+}
+
+// Steam++/企业代理会在本机做 TLS 接管；DSH 宿主进程未带 --use-system-ca 时，
+// Node 默认 CA 不认 Windows 系统根证书，fetch 会全部失败。启动时补一次系统 CA。
+let systemCaApplied = false;
+function trustSystemCertificates() {
+	if (systemCaApplied) return true;
+	try {
+		if (typeof tls.getCACertificates !== "function" || typeof tls.setDefaultCACertificates !== "function") return false;
+		const defaults = tls.getCACertificates("default");
+		const system = tls.getCACertificates("system");
+		if (!Array.isArray(system) || system.length === 0) return false;
+		const merged = [...new Set([...(Array.isArray(defaults) ? defaults : []), ...system])];
+		tls.setDefaultCACertificates(merged);
+		systemCaApplied = true;
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 // 名单也可以放插件自己的状态目录（~/.dsh/plugin-radar/mine.json），改完下次刷新即生效，不用重启。
@@ -1281,6 +1301,7 @@ function jsonResponse(value, status = 200, headers = {}) {
 }
 
 export function apply(ctx, config) {
+	trustSystemCertificates();
 	const settings = readConfig(config);
 	const service = createService(settings);
 	const publishGate = createPublishGate();
