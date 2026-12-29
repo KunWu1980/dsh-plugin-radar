@@ -81,7 +81,7 @@ node test/harness.mjs
 3. **`github:` 规格里钉的 owner**——没有令牌时用。
 4. **各插件 `package.json` 的 `repository` owner**——前三者都拿不到时退化，此时无法区分你我，只能宁可多列不可漏。
 
-仓库地址的来源：先看插件 `package.json` 的 `repository` 或已确认项目里填写的 `repo`，再看工作区目录的 `git remote`，没有就按包名在已知账号下探一次同名仓库。都拿不到时仍会列出，标「本地开发」，GitHub 那几格留空，不会因为没发布就整条消失。令牌只用于提高 GitHub 限额，不需要任何写权限。
+仓库地址的来源：先看安装规格本身（`github:owner/repo` 与 `codeload.github.com/owner/repo/tar.gz/<sha>` 都能直接解析出 `owner/repo`），再看插件 `package.json` 的 `repository` 或已确认项目里填写的 `repo`，再看工作区目录的 `git remote`，没有就按包名在已知账号下探一次同名仓库。都拿不到时仍会列出，标「本地开发」，GitHub 那几格留空，不会因为没发布就整条消失。令牌只用于提高 GitHub 限额，不需要任何写权限。
 
 ## 典型操作流程
 

@@ -395,13 +395,23 @@ async function comments(settings, repo) {
 
 /* --------------------------------------------------------------- installed */
 
-function parseGitSpec(spec) {
+export function parseGitSpec(spec) {
 	let value = String(spec || "").trim();
 	let ref = "";
 	const hash = value.indexOf("#");
 	if (hash >= 0) {
 		ref = value.slice(hash + 1);
 		value = value.slice(0, hash);
+	}
+	// DSH 的归档安装规格：https://codeload.github.com/<owner>/<repo>/tar.gz/<sha>
+	const archive = /^https?:\/\/codeload\.github\.com\/([^/]+)\/([^/]+)\/(?:tar\.gz|zip)\/(.+)$/i.exec(value);
+	if (archive) {
+		return {
+			owner: archive[1],
+			repo: archive[2],
+			ref: (ref || archive[3]).trim(),
+			slug: `${archive[1]}/${archive[2]}`,
+		};
 	}
 	value = value
 		.replace(/^github:/i, "")
@@ -475,18 +485,18 @@ async function readProfile(settings) {
 	for (const [name, spec] of Object.entries(deps)) {
 		if (name.startsWith("@deepseek-ai/")) continue;
 		const raw = String(spec);
-		const git = /^(github:|git\+|git@)/i.test(raw) ? parseGitSpec(raw) : null;
+		const git = /^(github:|git\+|git@|https?:\/\/codeload\.github\.com\/)/i.test(raw) ? parseGitSpec(raw) : null;
 		const kind = git ? "git" : /^[~^<>=*\d]|^latest$/i.test(raw) ? "npm" : "local";
 		let installedVersion = null;
-		let repoSlug = null;
+		let repoSlug = git ? git.slug : null;
 		let manifest = null;
 		try {
 			const manifestFile = path.join(dir, "node_modules", ...name.split("/"), "package.json");
 			const parsed = JSON.parse(await fsp.readFile(manifestFile, "utf8"));
 			manifest = parsed;
 			installedVersion = String(parsed.version || "") || null;
-			// 本地 link: 装的插件没有 github: 规格，只能从它自己的 package.json 找回仓库
-			if (!git) repoSlug = repoFromManifest(parsed);
+			// 有 github:/归档规格时规格本身就是最可靠的来源；本地 link: 才退回读 manifest 的 repository
+			if (!repoSlug) repoSlug = repoFromManifest(parsed);
 		} catch {
 			/* not resolvable — still list the row */
 		}
@@ -760,7 +770,10 @@ async function describeMine(settings, profile, catalog, index, seen) {
 	// 两个都没有时才退化用各插件 manifest 的 owner——那种情况无法分辨，只能宁可多列不可漏。
 	const owners = new Set();
 	if (settings.tokenLogin) owners.add(String(settings.tokenLogin).toLowerCase());
-	for (const plugin of profile.plugins) if (plugin.git) owners.add(plugin.git.owner.toLowerCase());
+	// 只有拿不到登录名时才退而用规格里的 owner；否则 github: 装的第三方插件会把别人的仓库也拉进来
+	if (!owners.size) {
+		for (const plugin of profile.plugins) if (plugin.git) owners.add(plugin.git.owner.toLowerCase());
+	}
 	if (!owners.size) {
 		for (const plugin of profile.plugins) {
 			const owner = String(plugin.repoSlug || "").split("/")[0];
@@ -803,7 +816,7 @@ async function describeMine(settings, profile, catalog, index, seen) {
 			continue;
 		}
 		if (added.has(slug.toLowerCase())) continue;
-		if (!plugin.git && !pinned && owners.size && !owners.has(slug.split("/")[0].toLowerCase())) continue;
+		if (!pinned && owners.size && !owners.has(slug.split("/")[0].toLowerCase())) continue;
 		added.add(slug.toLowerCase());
 		mine.push(await mineEntry(settings, slug, plugin, catalog, index, seen));
 	}

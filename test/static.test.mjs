@@ -6,9 +6,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseGitSpec } from "../index.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const read = (name) => fs.readFileSync(path.join(here, "..", name), "utf8");
+const read = (name) => fs.readFileSync(path.join(here, "..", name), "utf8").replace(/\r\n/g, "\n");
 const client = read("client.js");
 const index = read("index.js");
 const pkg = JSON.parse(read("package.json"));
@@ -150,7 +151,7 @@ test("global chrome: SVG icon is decorative and package/test metadata stays vali
 	const svg = icon.slice(0, icon.indexOf("return {"));
 	assert.ok(svg.includes("'aria-hidden': 'true'"));
 	assert.ok(svg.includes("focusable: 'false'"));
-	assert.equal(pkg.version, "0.4.2", "release version bumped with the design-baseline changes");
+	assert.equal(pkg.version, "0.4.3", "release version bumped with the design-baseline changes");
 	assert.equal(pkg.dependencies, undefined, "no runtime dependency was added");
 	assert.ok(pkg.scripts && pkg.scripts.test, "npm test is wired");
 	for (const file of ["lib/errors.mjs", "lib/publish-gate.mjs", "index.js"]) assert.ok(pkg.files.includes(file) || pkg.files.includes("lib/*.mjs"), `${file} ships`);
@@ -189,4 +190,14 @@ test("second-round regressions: timeouts are unknown, reconcile clears keys, exp
 	assert.ok(client.includes("noticeRef"));
 	assert.ok(client.includes("focusOutcomeRef"));
 	assert.ok(client.includes("focusOutcomeRef.current = 'notice'"));
+});
+
+test("codeload archive specs resolve owner/repo and pinned sha without network or manifest repository", () => {
+	const archive = parseGitSpec("https://codeload.github.com/owner/dsh-books-plugin/tar.gz/0dee96b7af249f42b0247149ec6612f7f72a38d5");
+	assert.equal(archive.slug, "owner/dsh-books-plugin");
+	assert.equal(archive.owner, "owner");
+	assert.equal(archive.repo, "dsh-books-plugin");
+	assert.equal(archive.ref, "0dee96b7af249f42b0247149ec6612f7f72a38d5");
+	assert.equal(parseGitSpec("github:owner/repo#abc123").slug, "owner/repo");
+	assert.equal(parseGitSpec("https://github.com/owner//repo.git").slug, "owner/repo");
 });
