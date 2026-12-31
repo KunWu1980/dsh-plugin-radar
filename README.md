@@ -2,6 +2,8 @@
 
 **给 DSH 插件开发者用的每日情报面板。** 一屏看完自有插件的评论与下载、已安装插件有没有更新、生态里最近在流行什么。
 
+> 本插件只做**只读监控与生态情报**；建库、提交代码、发布 Release、上传附件等 GitHub 写操作请使用 `dsh-github-studio`。
+
 > 面向 Windows / macOS 上的 DeepSeek Harness 桌面端，第三方开源插件，免登录数据源。
 
 ## 项目概述
@@ -26,7 +28,6 @@
 | 扫描工作区 / 关联仓库 | 在「我的插件」里填工作区目录扫描候选本地项目/插件；也可直接填 `owner/repo` 链接任意 GitHub 仓库。勾选确认并可选关联仓库，未安装项目也会显示 GitHub 指标 |
 | 变化摘要 | 对比上一次快照，给出新评论、新上架、可更新三个计数 |
 | 对话工具 | `plugin_radar` 返回 Markdown 日报，可在聊天中直接问 |
-| 市场投稿 | 本地开发的插件没被目录收录时，面板上一键建库、提交代码、上传图标并开投稿 PR，并把 PR 状态（待审 / 已合并 / 已关闭）追回来 |
 | 本地缓存 | 报告与已读计数落在 `~/.dsh/plugin-radar/`，删掉不丢配置 |
 
 ## 安装
@@ -97,7 +98,7 @@ node test/harness.mjs
 - 每个候选可勾选，默认只预选未安装且尚未在名单里的项目；勾选后确认保存才会写入 `mine.json`。
 - 可填写或修改「GitHub 仓库（可选）」，格式 `owner/repo`；留空则只作为本地项目列出，不关联远端指标。
 - 不在本地工作区的项目（例如 `awesome-dsh-plugin` 这类独立仓库）可在「或直接关联 GitHub 仓库」里填 `owner/repo`，无需本地目录；显示名默认取仓库名。
-- 保存后自动刷新，项目出现在「我的插件」中。未安装项目会标「关联项目」和「未安装」，它不会触发市场投稿按钮（投稿只对已安装的本地插件开放）。
+- 保存后自动刷新，项目出现在「我的插件」中。未安装项目会标「关联项目」和「未安装」。
 
 所需 GitHub 账号仍是当前 `git credential fill` 登录名或 `githubToken` 的 `/user`；扫描只读取本地目录（候选仓库识别来自 `package.json` 与 `.git`），不写任何远端状态；保存只写本机 `~/.dsh/plugin-radar/mine.json`。
 
@@ -113,40 +114,10 @@ node test/harness.mjs
 
 面板右上角「刷新」按钮，或 `POST /api/plugin-radar/refresh`。同一天反复刷会消耗 GitHub 匿名限额（60 次/小时），插件多时不一定划算。
 
-### 把本地插件推送到市场
-
-插件的 `package.json` 里补一段元数据，市场需要的三样东西都在这里（不写也能投：英文描述会退回用仓库简介，分类默认 `tools`）：
-
-```json
-{
-	"dsh": {
-		"market": {
-			"category": "tools",
-			"en": "One sentence, ending with a period, saying what the plugin does.",
-			"zh": "一句中文说明，可选。"
-		}
-	}
-}
-```
-
-图标放 `assets/icon-180.png`（180×180 位图，市场不收 SVG；没有就用你的 GitHub 头像）。然后在雷达「我的插件」里点「投稿到市场」——会先弹出写明插件名与后果的确认对话框，确认后才执行。等价命令行：
-
-```text
-node --use-system-ca <插件目录>/bin/release.mjs --dir <插件目录> --category tools --en "..." --zh "..." --icon-file <插件目录>/assets/icon-180.png
-```
-
-提交后雷达的卡片上会出现「市场待审 #PR」。维护者合并、目录重建完成之前，`inCatalog` 仍是 `false`——这是正常的，目录快照有延迟。
-
-投稿请求带幂等键：网络中断或超时时界面会标记「结果尚未确认」，不会自动重发。约 9 分钟内可用原键重试；之后只能刷新对账，或放弃后用新键重新发起。刷新若看到已有待审/已合并/已关闭的投稿，会清掉未确认状态并提示现状。本地发布子进程超时同样算“结果未确认”（不是确定失败），因为 PR/分支可能已经创建。
-
-`link:` 装的（本地开发中）会连代码一起提交；`github:` 装的只有 `node_modules` 快照，所以只投目录条目（`--no-publish`），不会拿快照覆盖仓库里的源码树。
-
-局限：投稿用的是你本机的 GitHub 凭据（`git credential fill` 读到的令牌，或配置里的 `githubToken`），需要 `repo` 权限；PR 能不能合、多久合由上游维护者的自动门（gate）和人工评审决定，本插件不代替评审。
-
 ## 隐私与安全边界
 
 - 报告缓存 `cache.json`、已读计数 `state.json` 存放在本机 `~/.dsh/plugin-radar/`，不上传任何位置。
-- 平时只发读取请求：GitHub 公共 REST、npm 公共 API、giscus 公共讨论接口。只有你确认「投稿到市场」时才会写：建库、提交代码、上传图标、开投稿 PR——不写别人的仓库，只在你自己的 fork 跟上游开 PR。
+- 本插件只发读取请求：GitHub 公共 REST、npm 公共 API、giscus 公共讨论接口；不再包含建库、提交代码、发布 Release、上传附件或市场投稿等写操作。需要这些操作请使用 dsh-github-studio。
 - 令牌来源只有两个：配置里的 `githubToken`（或环境变量），或本机 `git credential fill` 里 github.com 那条（`useGitCredential: false` 可关）。令牌只放进 `authorization` 头发给 `api.github.com`，不落盘、不进缓存、不打日志。
 - `githubToken` 若填写，仅随请求头发给 `api.github.com`，不写入缓存、不写日志。
 - 读取的 profile `package.json` 与 `node_modules` 只在本机解析，用于版本对比。
@@ -170,13 +141,13 @@ node --use-system-ca <插件目录>/bin/release.mjs --dir <插件目录> --categ
 
 ```sh
 node test/harness.mjs     # 桩 ctx，跑一次真实抓取，打印日报与关键字段
-npm test                  # 离线测试：客户端状态机、发布闸门、错误分类与静态可访问性守卫（不联网）
+npm test                  # 离线测试：客户端读取状态、扫描/关联流程、错误分类与静态可访问性守卫（不联网）
 node --check index.js client.js
 ```
 
 `test/harness.mjs` 不发网络请求给宿主，只把 `ctx` 打桩，因此可以在没有 Harness 的环境里验证抓取逻辑。欢迎通过 Issue 报告可复现问题，附日志前请去掉个人信息与令牌。
 
-`npm test` 使用 Node 自带测试运行器和一个轻量 React/fetch/时钟替身驱动真实 `client.js`，不联网、不写 profile、不创建 PR。
+`npm test` 使用 Node 自带测试运行器和一个轻量 React/fetch/时钟替身驱动真实 `client.js`，不联网、不写 profile、不执行 GitHub 写操作。
 
 本项目使用 MIT License。
 
@@ -187,6 +158,12 @@ GitHub 与 npm 在国内访问不稳时，按 Harness 自身的代理设置走�
 本机开了 TLS 接管型加速器（如 Steam++，把 GitHub 域名指到 127.0.0.1）时，DSH 宿主进程若未带 `--use-system-ca`，Node 默认 CA 不信任系统根证书会导致所有 GitHub 请求失败。插件启动时会把系统根证书追加到当前进程默认 CA 集合（`tls.getCACertificates('system')` → `tls.setDefaultCACertificates`），不关闭证书校验，也不需要重启 DSH。
 
 ## 更新日志
+
+### 0.5.0 — 2027-01-01
+
+- **减重**：删除建库/提交代码/上传图标/开 PR 的市场投稿写流程，以及对应的发布脚本、幂等闸门和确认弹窗；雷达只保留只读监控、生态趋势与工作区项目关联。
+- 建库、提交代码、发布 Release、上传附件等 GitHub 写操作请改用 **dsh-github-studio**。
+- 保留只读的市场 PR 状态展示（如已有投稿的待审/合并状态）。
 
 ### 0.3.0 — 2026-12-25
 

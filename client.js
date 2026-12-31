@@ -6,17 +6,8 @@ window.__ModuleLoader__.load({
 
 		const NS = 'plugin-radar';
 		const PANEL_ID = 'plugin-radar';
-		// Browser-side budgets. Reads wait past the server's per-request 12s upstream
-		// timeout; publish waits past the 300s release script timeout so a server
-		// outcome still reaches the UI first. A timeout never triggers an automatic
-		// resend of a write.
+		// Browser-side read budget: waits past the server's per-request 12s upstream timeout.
 		const READ_TIMEOUT_MS = 45000;
-		const PUBLISH_TIMEOUT_MS = 330000;
-		// The server gate keeps a completed result for 10 minutes after the run
-		// finished. Our window starts when the key was created and is shorter, so
-		// "retry with the same key" is only offered while the replay is still there.
-		const IDEMPOTENCY_RETRY_WINDOW_MS = 9 * 60 * 1000;
-		const PENDING_KEY = 'plugin-radar.pending-publish';
 
 		const zh = {
 			meta: { title: '插件雷达', description: '一屏掌握自有插件、已安装更新与生态趋势' },
@@ -78,10 +69,6 @@ window.__ModuleLoader__.load({
 			scanSaving: '保存中…',
 			scanSaved: '已保存，正在刷新…',
 			scanFailed: '操作失败：{message}',
-			submitMarket: '投稿到市场',
-			updateListing: '更新市场收录',
-			submitBusy: '投稿中…',
-			submitDone: '投稿已提交，PR 等待审核',
 			marketPending: '市场待审 #{n}',
 			marketMerged: '投稿已合并·等目录重建',
 			marketClosed: '投稿已关闭',
@@ -115,25 +102,7 @@ window.__ModuleLoader__.load({
 			catalogLine: '目录 {n} 个插件 · 来源 {src}',
 			techDetails: '技术详情',
 			stale: '正在使用旧缓存',
-			writeBusy: '正在投稿 {name}，其他投稿入口暂时停用。',
-			writeLocked: '正在投稿 {name}，完成前暂不能投稿其他插件。',
-			unknownTitle: '投稿结果尚未确认',
-			unknownBody: '{name} 的投稿请求在收到结果前中断，可能已经送达。可以先刷新查看状态；在约 9 分钟的幂等窗口内也可以用原键重试，窗口内不会创建第二份投稿。过期后只能刷新核对，不能再直接重投。',
-			unknownInProgress: '{name} 已有一份投稿正在进行。请等待约 {n} 秒后刷新查看结果。',
-			unknownExpired: '幂等重试窗口已过期：旧请求不能再直接重投。请先刷新查看是否已有待审投稿；确认没有后，用“放弃这次请求”再重新发起。',
-			unknownRetry: '重试这次投稿',
-			unknownRefresh: '刷新查看状态',
-			unknownDrop: '放弃这次请求',
-			reconcilePending: '已找到 {name} 的市场投稿（PR #{n}，待审核）。已经不需要再重试，旧的“结果未确认”已清除。',
-			reconcileMerged: '已找到 {name} 的市场投稿（已合并）。旧的“结果未确认”已清除，不需要再重试。',
-			reconcileClosed: '已找到 {name} 的市场投稿（已关闭）。旧的“结果未确认”已清除；如需重新投稿，请重新确认。',
 			retryAfterSeconds: '建议 {n} 秒后重试。',
-			confirmTitle: '确认投稿到市场',
-			confirmName: '插件：{name}',
-			confirmCreate: '将在 awesome-dsh-plugin 市场目录中新建一条收录，并从你的 GitHub 账号发起 PR。',
-			confirmUpdate: '将更新 awesome-dsh-plugin 市场目录里已有的收录信息（描述、图标等），并从你的 GitHub 账号发起 PR。',
-			confirmMarket: '提交后需要等待市场维护者审核。',
-			cancel: '取消',
 			confirmSubmit: '确认投稿',
 		};
 
@@ -197,10 +166,6 @@ window.__ModuleLoader__.load({
 			scanSaving: 'Saving…',
 			scanSaved: 'Saved. Refreshing…',
 			scanFailed: 'Failed: {message}',
-			submitMarket: 'Submit to market',
-			updateListing: 'Update market listing',
-			submitBusy: 'Submitting…',
-			submitDone: 'Submitted — PR pending review',
 			marketPending: 'market PR #{n}',
 			marketMerged: 'PR merged · catalog rebuild pending',
 			marketClosed: 'submission closed',
@@ -234,36 +199,14 @@ window.__ModuleLoader__.load({
 			catalogLine: '{n} plugins in catalog · source {src}',
 			techDetails: 'Technical details',
 			stale: 'Showing the previous cached report',
-			writeBusy: 'Submitting {name}. Other submission controls are temporarily disabled.',
-			writeLocked: 'Submitting {name}; other submissions are unavailable until it finishes.',
-			unknownTitle: 'Submission outcome not confirmed',
-			unknownBody: 'The request for {name} was interrupted before a result arrived and may already have reached the server. Refresh to check the status; within the roughly 9-minute idempotency window you can also retry with the same key without creating a second submission. Once the window has passed, only refresh/check is allowed.',
-			unknownInProgress: 'A submission for {name} is already in progress. Wait about {n} seconds, then refresh to check the result.',
-			unknownExpired: 'The idempotency retry window has expired, so the old request cannot be retried directly. Refresh first to see whether a pending submission exists; if none appears, discard this request and start a new one.',
-			unknownRetry: 'Retry this submission',
-			unknownRefresh: 'Refresh status',
-			unknownDrop: 'Discard this request',
-			reconcilePending: 'Found a market submission for {name} (PR #{n}, pending review). No retry is needed; the old unconfirmed state has been cleared.',
-			reconcileMerged: 'Found a merged market submission for {name}. No retry is needed; the old unconfirmed state has been cleared.',
-			reconcileClosed: 'Found a closed market submission for {name}. The old unconfirmed state has been cleared; confirm again if you want to submit anew.',
 			retryAfterSeconds: 'Suggested retry after {n} seconds.',
-			confirmTitle: 'Submit to the market?',
-			confirmName: 'Plugin: {name}',
-			confirmCreate: 'This adds a new listing to the awesome-dsh-plugin catalog and opens a pull request from your GitHub account.',
-			confirmUpdate: 'This updates the existing awesome-dsh-plugin listing (description, icon, and similar fields) and opens a pull request from your GitHub account.',
-			confirmMarket: 'A market maintainer must review it after submission.',
-			cancel: 'Cancel',
 			confirmSubmit: 'Submit',
 		};
 
-		// code -> [zh title, zh hint, en title, en hint, zh publish hint?, en publish hint?]
+		// code -> [zh title, zh hint, en title, en hint, ...]
 		const ERR = {
 			bad_request: ['请求无效', '这次请求没有被插件雷达接受。请刷新页面后重试。', 'Invalid request', 'Radar could not accept this request. Refresh the page and try again.', '这次投稿请求没有被接受，可以重新发起投稿。', 'The submission request was not accepted; you can start it again.'],
 			not_found: ['未找到插件', '该插件可能已不在当前 profile 中。刷新后再试。', 'Plugin not found', 'The plugin may no longer be in this profile. Refresh and try again.', '该插件可能已不在当前 profile 中，刷新后再试。', 'The plugin may no longer be in this profile. Refresh and try again.'],
-			publish_invalid: ['暂时无法投稿', '补全插件的市场描述（dsh.market.en）或本地目录后，再从插件卡片重试。', 'Submission not possible yet', 'Add a market description (dsh.market.en) or fix the local plugin folder, then try submitting again from its card.', '补全插件的市场描述或本地目录后，可以重新投稿。', 'Add the market description or fix the local plugin folder, then submit again.'],
-			publish_in_progress: ['已有投稿正在进行', '请等待当前投稿结束，再刷新查看结果。', 'A submission is already in progress', 'Wait for the current submission to finish, then refresh to see the result.', '该插件已有投稿正在进行，请稍后刷新查看结果。', 'This plugin already has a submission in progress; refresh later to see the result.'],
-			idempotency_conflict: ['投稿请求冲突', '这次请求的幂等键属于另一份投稿。请刷新页面后重新发起投稿。', 'Submission conflict', 'This request conflicts with the idempotency key of another submission. Refresh the page, then start the submission again.', '这次请求的幂等键属于另一份投稿，请重新发起投稿。', 'The idempotency key belongs to another submission. Start it again.'],
-			publish_failed: ['投稿失败', '发布脚本没有完成。根据技术详情修正后，可以重新投稿。', 'Submission failed', 'The release script did not finish. Fix the cause shown in the details, then submit again.', '发布脚本没有完成。根据技术详情修正后，可以重新投稿。', 'The release script did not finish. Fix the cause shown in the details, then submit again.'],
 			timeout: ['请求超时', '服务没有及时响应。已有内容已保留，可稍后刷新重试。', 'Request timed out', 'The service did not answer in time. Existing content is kept; refresh to try again later.', '投稿请求超时，结果尚未确认。请重试这次投稿或刷新查看状态。', 'The submission timed out before a result arrived. Retry this submission or refresh the status.'],
 			rate_limited: ['GitHub 请求受限', '已触发请求频率限制。请等待一段时间再刷新；配置 GitHub Token 可提高限额。', 'GitHub rate limit reached', 'Requests are temporarily limited. Wait a while before refreshing; a GitHub token raises the limit.', 'GitHub 请求受限，请稍后重新投稿；配置 GitHub Token 可提高限额。', 'GitHub is rate-limiting requests. Submit again later; a GitHub token raises the limit.'],
 			unauthorized: ['GitHub 未授权', '检查 GitHub Token 是否有效、是否有目标仓库的权限，然后刷新重试。', 'GitHub authorization failed', 'Check that the GitHub token is valid and can access the target repository, then refresh to retry.', '检查 GitHub Token 是否有效、是否有目标仓库的权限，然后重新投稿。', 'Check that the GitHub token is valid and can access the target repository, then submit again.'],
@@ -279,8 +222,6 @@ window.__ModuleLoader__.load({
 			zh[`err_${code}_hint`] = row[1];
 			en[`err_${code}_title`] = row[2];
 			en[`err_${code}_hint`] = row[3];
-			zh[`pub_${code}_hint`] = row[4] || row[1];
-			en[`pub_${code}_hint`] = row[5] || row[3];
 		}
 
 		const C = {
@@ -330,8 +271,6 @@ window.__ModuleLoader__.load({
 			'.pr-btn-primary:hover:not(:disabled){background:var(--dsw-alias-brand-primary);filter:brightness(1.08);}',
 			'.pr-btn-primary:active:not(:disabled){background:var(--dsw-alias-brand-primary);filter:brightness(.92);}',
 			'.pr-btn-primary:disabled{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);opacity:1;cursor:not-allowed;}',
-			'.pr-btn-danger{border-color:var(--dsw-alias-state-error-primary);}',
-			'.pr-btn-danger:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);}',
 			'.pr-btn-ghost{border-color:transparent;background:transparent;padding:2px 0;min-height:28px;}',
 			'.pr-btn-ghost:hover:not(:disabled){background:transparent;text-decoration:underline;}',
 			'.pr-btn-ghost:active:not(:disabled){background:transparent;transform:none;}',
@@ -339,8 +278,6 @@ window.__ModuleLoader__.load({
 			'.pr-input:focus-visible{outline-offset:2px;}',
 			'.pr-scan-item{display:flex;flex-direction:column;gap:6px;padding:8px 0;border-top:1px solid var(--dsw-alias-border-l1);}',
 			'.pr-scan-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;}',
-			'.pr-overlay{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.48);}',
-			'.pr-dialog{width:min(440px,100%);max-height:calc(100vh - 32px);overflow:auto;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;padding:16px 18px;box-shadow:0 12px 40px rgba(0,0,0,.35);color:var(--dsw-alias-label-primary);}',
 		].join('\n');
 
 		const page = {
@@ -400,8 +337,6 @@ window.__ModuleLoader__.load({
 			if (status === 400) return 'bad_request';
 			if (status === 401 || status === 403) return 'unauthorized';
 			if (status === 404) return 'not_found';
-			if (status === 409) return 'publish_in_progress';
-			if (status === 422) return 'publish_invalid';
 			if (status === 429) return 'rate_limited';
 			if (status === 500) return 'internal';
 			if (status > 500) return 'upstream_unavailable';
@@ -465,73 +400,9 @@ window.__ModuleLoader__.load({
 			return { promise, abort: () => { try { controller.abort(); } catch {} } };
 		}
 
-		function isOutcomeUnknown(error) {
-			const code = error && error.code;
-			// These are explicit answers from the route: nothing was started (or the
-			// release script finished with a failure). Anything else may have run.
-			return !['bad_request', 'not_found', 'route_missing', 'publish_invalid', 'publish_failed', 'unauthorized', 'rate_limited', 'idempotency_conflict'].includes(code);
-		}
-
-		function newIdempotencyKey(name) {
-			const random = typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function'
-				? crypto.randomUUID()
-				: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-			// Random segment first: a very long plugin name can no longer push the
-			// uniquifying part past the server's 200-character key limit.
-			return `radar:${random}:${name}`.slice(0, 200);
-		}
-
-		function retryWindowOpen(attempt) {
-			if (!attempt || typeof attempt.key !== 'string' || !attempt.key) return false;
-			if (typeof attempt.at !== 'number' || !Number.isFinite(attempt.at)) return false;
-			const age = Date.now() - attempt.at;
-			return age >= 0 && age < IDEMPOTENCY_RETRY_WINDOW_MS;
-		}
-
-		function readStoredAttempts() {
-			try {
-				if (typeof sessionStorage === 'undefined') return {};
-				const raw = sessionStorage.getItem(PENDING_KEY);
-				const parsed = raw ? JSON.parse(raw) : null;
-				if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-				const clean = {};
-				for (const [name, entry] of Object.entries(parsed)) {
-					if (entry && typeof entry.key === 'string' && entry.key) {
-						clean[name] = {
-							key: entry.key,
-							code: typeof entry.code === 'string' ? entry.code : 'unknown',
-							// Entries written before timestamps existed get at=0 and are treated as
-							// expired: only check-then-decide paths are allowed for them.
-							at: typeof entry.at === 'number' && Number.isFinite(entry.at) ? entry.at : 0,
-						};
-					}
-				}
-				return clean;
-			} catch {
-				return {};
-			}
-		}
-
-		function saveStoredAttempts(attempts) {
-			try {
-				if (typeof sessionStorage === 'undefined') return;
-				const names = Object.keys(attempts);
-				if (!names.length) {
-					sessionStorage.removeItem(PENDING_KEY);
-					return;
-				}
-				const clean = {};
-				for (const name of names) clean[name] = { key: attempts[name].key, code: attempts[name].code || 'unknown', at: attempts[name].at || 0 };
-				sessionStorage.setItem(PENDING_KEY, JSON.stringify(clean));
-			} catch {
-				// Storage may be unavailable (private mode); the in-memory key still works.
-			}
-		}
-
-		function errorCopy(t, code, context) {
+		function errorCopy(t, code) {
 			const known = Object.prototype.hasOwnProperty.call(ERR, code) ? code : 'unknown';
-			const hintKey = context === 'publish' ? `pub_${known}_hint` : `err_${known}_hint`;
-			return { title: t(`err_${known}_title`), hint: t(hintKey) };
+			return { title: t(`err_${known}_title`), hint: t(`err_${known}_hint`) };
 		}
 
 		function fmtTime(value, t) {
@@ -615,13 +486,9 @@ window.__ModuleLoader__.load({
 			);
 		}
 
-		function MineCard({ entry, t, onAsk, publishingName }) {
+		function MineCard({ entry, t }) {
 			const comments = entry.comments;
 			const submission = entry.submission || {};
-			const isPublishing = publishingName === entry.name;
-			const lockedByOther = Boolean(publishingName) && !isPublishing;
-			// 已收录的条目也能重投：脚本会就地改原来的 yml（改描述 / 换图标 / 仓库改名后同步地址）
-			const canPush = entry.pushable === true && (entry.inCatalog === false || Boolean(entry.market && entry.market.en));
 			return h(
 				'div',
 				{ style: card },
@@ -673,24 +540,6 @@ window.__ModuleLoader__.load({
 						: h('span', { style: { color: C.dim } }, `${t('release')} —`),
 					entry.pushedAt ? h('span', { style: { color: C.dim } }, t('lastCommit', { when: fmtTime(entry.pushedAt, t) })) : null,
 					entry.catalog && entry.catalog.page ? h(Ext, { href: entry.catalog.page }, t('openMarket')) : null,
-					canPush
-						? h(
-								'button',
-								{
-									type: 'button',
-									className: 'pr-btn',
-									disabled: Boolean(publishingName),
-									'aria-busy': isPublishing ? 'true' : 'false',
-									title: lockedByOther ? t('writeLocked', { name: publishingName }) : undefined,
-									onClick: (event) => onAsk(entry, event && event.currentTarget),
-								},
-								isPublishing
-									? t('submitBusy')
-									: entry.inCatalog
-										? t('updateListing')
-										: t('submitMarket'),
-							)
-						: null,
 				),
 				comments
 					? h(
@@ -1189,10 +1038,6 @@ window.__ModuleLoader__.load({
 			const [busy, setBusy] = React.useState(false);
 			const [error, setError] = React.useState(null);
 			const [tab, setTab] = React.useState('mine');
-			const [pendingConfirm, setPendingConfirm] = React.useState(null);
-			const [publishing, setPublishing] = React.useState('');
-			const [notice, setNotice] = React.useState(null);
-			const [uncertain, setUncertain] = React.useState(() => readStoredAttempts());
 			const [chartOpen, setChartOpen] = React.useState(false);
 			const [scanOpen, setScanOpen] = React.useState(false);
 			const [announce, setAnnounce] = React.useState('');
@@ -1200,56 +1045,7 @@ window.__ModuleLoader__.load({
 			const aliveRef = React.useRef(true);
 			const seqRef = React.useRef(0);
 			const controllersRef = React.useRef(new Set());
-			const publishControllersRef = React.useRef(new Set());
-			const attemptsRef = React.useRef(null);
-			if (attemptsRef.current === null) attemptsRef.current = { ...uncertain };
-			const writeRef = React.useRef(null);
-			const pendingRef = React.useRef(null);
-			const triggerRef = React.useRef(null);
-			const restoreRef = React.useRef(null);
-			const cancelRef = React.useRef(null);
-			const confirmRef = React.useRef(null);
-			const statusRef = React.useRef(null);
-			const dialogRef = React.useRef(null);
 			const tabRefs = React.useRef({});
-			const noticeRef = React.useRef(null);
-			const uncertainRefs = React.useRef({});
-			const focusOutcomeRef = React.useRef(null);
-
-			// Refresh is also a reconciliation step: a pending/merged/closed submission
-			// proves the earlier request got through. Drop its uncertain key (so it can
-			// never be replayed) and say what the market currently shows.
-			function reconcileReport(data) {
-				const attempts = attemptsRef.current;
-				const names = Object.keys(attempts || {});
-				if (!names.length || !data || !Array.isArray(data.mine)) return;
-				const cleared = [];
-				for (const name of names) {
-					const row = data.mine.find((item) => item && item.name === name);
-					const submission = row && row.submission;
-					const state = submission && (submission.state === 'pending' || submission.state === 'merged' || submission.state === 'closed') ? submission.state : '';
-					if (!state) continue;
-					delete attempts[name];
-					cleared.push({ name, state, pr: submission.pr || null });
-				}
-				if (!cleared.length) return;
-				saveStoredAttempts(attempts);
-				setUncertain((previous) => {
-					let changed = false;
-					const next = { ...previous };
-					for (const item of cleared) {
-						if (item.name in next) {
-							delete next[item.name];
-							changed = true;
-						}
-					}
-					return changed ? next : previous;
-				});
-				const last = cleared[cleared.length - 1];
-				const key = last.state === 'pending' ? 'reconcilePending' : last.state === 'merged' ? 'reconcileMerged' : 'reconcileClosed';
-				focusOutcomeRef.current = 'notice';
-				setNotice({ tone: 'info', text: tRef.current(key, { name: last.name, n: last.pr || '?' }) });
-			}
 
 			const load = React.useCallback(async (force) => {
 				const seq = ++seqRef.current;
@@ -1261,20 +1057,12 @@ window.__ModuleLoader__.load({
 					READ_TIMEOUT_MS,
 				);
 				controllersRef.current.add(request);
-				if (pendingRef.current) {
-					pendingRef.current = null;
-					restoreRef.current = null;
-					setPendingConfirm(null);
-				}
 				setBusy(true);
 				setError(null);
 				try {
 					const data = await request.promise;
 					if (!aliveRef.current || seqRef.current !== seq) return;
-					reconcileReport(data);
 					setReport(data);
-					setPendingConfirm(null);
-					pendingRef.current = null;
 					setAnnounce(tRef.current(force ? 'refreshDone' : 'loadDone', { at: fmtTime(data.generatedAt, tRef.current) }));
 				} catch (err) {
 					if (!aliveRef.current || seqRef.current !== seq) return;
@@ -1291,9 +1079,7 @@ window.__ModuleLoader__.load({
 				return () => {
 					aliveRef.current = false;
 					for (const request of Array.from(controllersRef.current)) request.abort();
-					for (const request of Array.from(publishControllersRef.current)) request.abort();
 					controllersRef.current.clear();
-					publishControllersRef.current.clear();
 				};
 			}, []);
 
@@ -1301,45 +1087,7 @@ window.__ModuleLoader__.load({
 				load(false);
 			}, [load]);
 
-			React.useEffect(() => {
-				if (pendingConfirm) {
-					if (cancelRef.current && typeof cancelRef.current.focus === 'function') cancelRef.current.focus();
-					return;
-				}
-				const restore = restoreRef.current;
-				restoreRef.current = null;
-				if (restore === 'trigger' && triggerRef.current && typeof triggerRef.current.focus === 'function') triggerRef.current.focus();
-				if (restore === 'status' && statusRef.current && typeof statusRef.current.focus === 'function') statusRef.current.focus();
-			}, [pendingConfirm]);
-
-			React.useEffect(() => {
-				// The transient "submitting" banner disappears when a request settles;
-				// move focus to the persistent result notice (or the uncertain card)
-				// instead of letting it fall back to <body>.
-				const target = focusOutcomeRef.current;
-				if (!target) return;
-				focusOutcomeRef.current = null;
-				let node = null;
-				if (target === 'notice') node = noticeRef.current;
-				else if (target === 'trigger') node = triggerRef.current;
-				else if (target && typeof target === 'object' && target.name) node = uncertainRefs.current[target.name];
-				if (node && typeof node.focus === 'function') node.focus();
-			}, [notice, uncertain]);
-
-			React.useEffect(() => {
-				// Any fresh report invalidates a half-open confirmation for stale data.
-				pendingRef.current = null;
-				setPendingConfirm(null);
-			}, [report]);
-
-			const selectTab = (id) => {
-				if (pendingRef.current) {
-					pendingRef.current = null;
-					restoreRef.current = null;
-					setPendingConfirm(null);
-				}
-				setTab(id);
-			};
+			const selectTab = (id) => setTab(id);
 
 			const onTabKeyDown = (event, id) => {
 				const order = ['mine', 'installed', 'trend'];
@@ -1354,154 +1102,6 @@ window.__ModuleLoader__.load({
 				selectTab(next);
 				const node = tabRefs.current[next];
 				if (node && typeof node.focus === 'function') node.focus();
-			};
-
-			const askPublish = (entry, trigger) => {
-				if (writeRef.current) return;
-				const known = attemptsRef.current[entry.name];
-				if (known && !retryWindowOpen(known)) {
-					// The server replay window is over: only refresh/reconcile is allowed.
-					setUncertain((previous) => ({
-						...previous,
-						[entry.name]: previous[entry.name] || { code: known.code || 'unknown', retryAfter: null },
-					}));
-					return;
-				}
-				triggerRef.current = trigger || null;
-				const pending = { name: entry.name, inCatalog: entry.inCatalog === true };
-				pendingRef.current = pending;
-				restoreRef.current = null;
-				setPendingConfirm(pending);
-			};
-
-			const cancelConfirm = () => {
-				if (!pendingRef.current) return;
-				pendingRef.current = null;
-				restoreRef.current = 'trigger';
-				setPendingConfirm(null);
-			};
-
-			const onDialogKeyDown = (event) => {
-				if (event.key === 'Escape') {
-					if (typeof event.preventDefault === 'function') event.preventDefault();
-					cancelConfirm();
-					return;
-				}
-				if (event.key !== 'Tab') return;
-				const nodes = [cancelRef.current, confirmRef.current].filter(Boolean);
-				if (!nodes.length) return;
-				const current = nodes.indexOf(event.target);
-				const dir = event.shiftKey ? -1 : 1;
-				const nextIndex = current === -1 ? (event.shiftKey ? nodes.length - 1 : 0) : (current + dir + nodes.length) % nodes.length;
-				if (typeof event.preventDefault === 'function') event.preventDefault();
-				const node = nodes[nextIndex];
-				if (node && typeof node.focus === 'function') node.focus();
-			};
-
-			const dropAttempt = (name) => {
-				if (writeRef.current) return;
-				delete attemptsRef.current[name];
-				saveStoredAttempts(attemptsRef.current);
-				focusOutcomeRef.current = 'trigger';
-				setUncertain((prev) => {
-					if (!(name in prev)) return prev;
-					const next = { ...prev };
-					delete next[name];
-					return next;
-				});
-			};
-
-			const startPublish = async (name) => {
-				if (writeRef.current) return;
-				let attempt = attemptsRef.current[name];
-				if (attempt && !retryWindowOpen(attempt)) {
-					// The server replay TTL is over. Never resend an old key: only
-					// refresh/reconcile (or an explicit discard + new confirmation).
-					setUncertain((previous) => ({
-						...previous,
-						[name]: previous[name] || { code: attempt.code || 'unknown', retryAfter: null },
-					}));
-					return;
-				}
-				const token = {};
-				writeRef.current = token;
-				if (!attempt || typeof attempt.key !== 'string' || !attempt.key) {
-					attempt = { key: newIdempotencyKey(name), code: 'active', at: Date.now() };
-				} else {
-					attempt = { ...attempt, code: 'active' };
-				}
-				attemptsRef.current[name] = attempt;
-				saveStoredAttempts(attemptsRef.current);
-				setUncertain((prev) => {
-					if (!(name in prev)) return prev;
-					const next = { ...prev };
-					delete next[name];
-					return next;
-				});
-				setNotice(null);
-				setPublishing(name);
-				let request = null;
-				try {
-					request = createRequest(
-						'/api/plugin-radar/publish',
-						{
-							method: 'POST',
-							credentials: 'same-origin',
-							headers: { 'content-type': 'application/json', accept: 'application/json' },
-							body: JSON.stringify({ name, idempotencyKey: attempt.key }),
-						},
-						PUBLISH_TIMEOUT_MS,
-					);
-					publishControllersRef.current.add(request);
-					const data = await request.promise;
-					delete attemptsRef.current[name];
-					saveStoredAttempts(attemptsRef.current);
-					if (aliveRef.current) {
-						focusOutcomeRef.current = 'notice';
-						setNotice({ tone: 'ok', pr: data.pr || null, output: data.output || '' });
-					}
-					if (aliveRef.current) await load(true);
-				} catch (err) {
-					if (isOutcomeUnknown(err)) {
-						attemptsRef.current[name] = { key: attempt.key, code: (err && err.code) || 'unknown', at: attempt.at || Date.now() };
-						saveStoredAttempts(attemptsRef.current);
-						if (aliveRef.current) {
-							focusOutcomeRef.current = { name };
-							setUncertain((prev) => ({
-								...prev,
-								[name]: { code: (err && err.code) || 'unknown', retryAfter: err && err.retryAfter ? err.retryAfter : null },
-							}));
-						}
-					} else {
-						delete attemptsRef.current[name];
-						saveStoredAttempts(attemptsRef.current);
-						if (aliveRef.current) {
-							focusOutcomeRef.current = 'notice';
-							setNotice({
-								tone: 'err',
-								code: (err && err.code) || 'unknown',
-								detail: (err && (err.detail || err.message)) || '',
-								status: (err && err.status) || 0,
-								retryAfter: err && err.retryAfter ? err.retryAfter : null,
-							});
-						}
-					}
-				} finally {
-					if (request) publishControllersRef.current.delete(request);
-					if (writeRef.current === token) {
-						writeRef.current = null;
-						if (aliveRef.current) setPublishing('');
-					}
-				}
-			};
-
-			const confirmPending = () => {
-				const pending = pendingRef.current;
-				if (!pending) return;
-				pendingRef.current = null;
-				restoreRef.current = 'status';
-				setPendingConfirm(null);
-				startPublish(pending.name);
 			};
 
 			const tabs = [
@@ -1568,89 +1168,6 @@ window.__ModuleLoader__.load({
 					),
 				);
 			}
-			if (notice && notice.tone === 'ok') {
-				body.push(
-					h(
-						'div',
-						{ key: 'notice-ok', role: 'status', ref: noticeRef, tabIndex: -1, style: { ...card, borderColor: C.ok } },
-						h('strong', { style: { fontSize: FS.heading, color: C.text } }, t('submitDone')),
-						notice.pr ? h('div', { style: { marginTop: 2 } }, h(Ext, { href: notice.pr }, notice.pr)) : null,
-						h(Details, { t, lines: [notice.output] }),
-					),
-				);
-			}
-			if (notice && notice.tone === 'err') {
-				body.push(
-					h(
-						'div',
-						{ key: 'notice-err', role: 'alert', ref: noticeRef, tabIndex: -1, style: { ...card, borderColor: C.err } },
-						h(ErrorBody, { t, error: notice, context: 'publish' }),
-					),
-				);
-			}
-			if (notice && notice.tone === 'info') {
-				body.push(
-					h(
-						'div',
-						{ key: 'notice-info', role: 'status', ref: noticeRef, tabIndex: -1, style: { ...card, borderColor: C.line, color: C.text, fontSize: FS.small } },
-						notice.text,
-					),
-				);
-			}
-			for (const name of Object.keys(uncertain)) {
-				const entry = uncertain[name] || {};
-				const code = entry.code || 'unknown';
-				const inProgress = code === 'publish_in_progress';
-				const canRetry = retryWindowOpen(attemptsRef.current[name]);
-				body.push(
-					h(
-						'div',
-						{
-							key: `uncertain-${name}`,
-							role: 'alert',
-							ref: (el) => { uncertainRefs.current[name] = el; },
-							tabIndex: -1,
-							style: { ...card, borderColor: C.warn },
-						},
-						h('strong', { style: { fontSize: FS.heading, color: C.text } }, t('unknownTitle')),
-						h(
-							'div',
-							{ style: { fontSize: FS.small, color: C.text, marginTop: 3, overflowWrap: 'anywhere' } },
-							inProgress ? t('unknownInProgress', { name, n: entry.retryAfter || 5 }) : t('unknownBody', { name }),
-						),
-						h('div', { style: { fontSize: FS.small, color: C.dim, marginTop: 2 } }, errorCopy(t, code, 'publish').title),
-						h(
-							'div',
-							{ style: row({ gap: 8, flexWrap: 'wrap', marginTop: 8 }) },
-							canRetry
-								? h(
-										'button',
-										{
-											type: 'button',
-											className: 'pr-btn pr-btn-primary',
-											onClick: () => startPublish(name),
-											disabled: Boolean(publishing),
-											'aria-busy': publishing === name ? 'true' : 'false',
-										},
-										publishing === name ? t('submitBusy') : t('unknownRetry'),
-									)
-								: null,
-							h('button', { type: 'button', className: 'pr-btn', onClick: () => load(true), disabled: busy }, t('unknownRefresh')),
-							h('button', { type: 'button', className: 'pr-btn', onClick: () => dropAttempt(name), disabled: Boolean(publishing) }, t('unknownDrop')),
-						),
-						!canRetry ? h('div', { style: { fontSize: FS.small, color: C.text, marginTop: 6 } }, t('unknownExpired')) : null,
-					),
-				);
-			}
-			if (publishing) {
-				body.push(
-					h(
-						'div',
-						{ key: 'write-status', ref: statusRef, tabIndex: -1, role: 'status', style: { ...card, borderColor: C.line, fontSize: FS.small, color: C.text } },
-						t('writeBusy', { name: publishing }),
-					),
-				);
-			}
 
 			if (!report) {
 				if (!error) {
@@ -1696,8 +1213,6 @@ window.__ModuleLoader__.load({
 					),
 				);
 
-				// Every tab's aria-controls points at a real, labelled panel. Inactive
-				// panels stay mounted with `hidden` so the relationship never dangles.
 				const mine = report.mine || [];
 				const minePanel = h(
 					'div',
@@ -1731,15 +1246,7 @@ window.__ModuleLoader__.load({
 							: null,
 					),
 					mine.length
-						? mine.map((entry, i) =>
-								h(MineCard, {
-									key: `${entry.repo}-${i}`,
-									entry,
-									t,
-									onAsk: askPublish,
-									publishingName: publishing,
-								}),
-							)
+						? mine.map((entry, i) => h(MineCard, { key: `${entry.repo}-${i}`, entry, t }))
 						: h('div', { style: { ...card, color: C.dim } }, t('emptyMine')),
 				);
 
@@ -1794,55 +1301,11 @@ window.__ModuleLoader__.load({
 				);
 			}
 
-			const dialog = pendingConfirm
-				? h(
-						'div',
-						{
-							className: 'pr-overlay',
-							onMouseDown: (event) => {
-								if (event.target === event.currentTarget) cancelConfirm();
-							},
-						},
-						h(
-							'div',
-							{
-								ref: dialogRef,
-								role: 'alertdialog',
-								'aria-modal': 'true',
-								'aria-labelledby': 'radar-confirm-title',
-								'aria-describedby': 'radar-confirm-desc',
-								className: 'pr-dialog',
-								onKeyDown: onDialogKeyDown,
-							},
-							h('h2', { id: 'radar-confirm-title', style: { margin: '0 0 8px', fontSize: FS.heading, fontWeight: 600, lineHeight: 1.3, color: C.text } }, t('confirmTitle')),
-							h(
-								'div',
-								{ id: 'radar-confirm-desc', style: { fontSize: FS.small, color: C.text, display: 'grid', gap: 6 } },
-								h('p', { style: { margin: 0, fontWeight: 600, overflowWrap: 'anywhere' } }, t('confirmName', { name: pendingConfirm.name })),
-								h('p', { style: { margin: 0 } }, pendingConfirm.inCatalog ? t('confirmUpdate') : t('confirmCreate')),
-								h('p', { style: { margin: 0, color: C.dim } }, t('confirmMarket')),
-							),
-							h(
-								'div',
-								{ style: row({ justifyContent: 'flex-end', gap: 8, marginTop: 14, flexWrap: 'wrap' }) },
-								h('button', { type: 'button', ref: cancelRef, className: 'pr-btn', onClick: cancelConfirm }, t('cancel')),
-								h('button', { type: 'button', ref: confirmRef, className: 'pr-btn pr-btn-danger', onClick: confirmPending }, t('confirmSubmit')),
-							),
-						),
-					)
-				: null;
-
 			return h(
 				'div',
 				{ className: 'pr-root', style: page },
 				h('style', null, CSS),
-				h(
-					'div',
-					{ className: 'pr-inner' },
-					header,
-					h('div', { 'aria-busy': busy ? 'true' : 'false' }, body),
-				),
-				dialog,
+				h('div', { className: 'pr-inner' }, header, h('div', { 'aria-busy': busy ? 'true' : 'false' }, body)),
 			);
 		}
 

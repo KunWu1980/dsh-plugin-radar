@@ -14,8 +14,6 @@ import path from "node:path";
 import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
 import * as tls from "node:tls";
-import { release, releaseError } from "./lib/publish.mjs";
-import { createPublishGate } from "./lib/publish-gate.mjs";
 import { errorFromException, errorPayload } from "./lib/errors.mjs";
 
 const NS = "plugin-radar";
@@ -462,13 +460,6 @@ function repoFromManifest(manifest) {
 	return url ? parseGitSpec(url)?.slug || null : null;
 }
 
-// 投市场用的元数据：package.json 的 dsh.market 段（category / en / zh）
-function marketMeta(manifest) {
-	const meta = manifest?.dsh?.market && typeof manifest.dsh.market === "object" ? manifest.dsh.market : {};
-	const pick = (key) => (typeof meta[key] === "string" ? meta[key].trim() : "");
-	return { category: pick("category"), en: pick("en"), zh: pick("zh") };
-}
-
 // 本地 link: 装的插件可能还没写 repository —— 用包名在已知账号下探一次同名仓库
 async function guessRepo(settings, owners, name) {
 	const base = String(name).split("/").pop();
@@ -829,8 +820,6 @@ async function describeMine(settings, profile, catalog, index, seen) {
 				catalog: null,
 				note: pinned ? "名单内 · 未匹配到仓库" : plugin.dir ? `本地开发 · ${path.basename(plugin.dir)}` : "本地开发 · 未匹配仓库",
 				pinned,
-				market: marketMeta(plugin.manifest),
-				pushable: Boolean(plugin.dir),
 				submission: { state: "none", pr: null, url: null, at: null },
 			});
 			continue;
@@ -857,7 +846,6 @@ async function describeMine(settings, profile, catalog, index, seen) {
 			);
 			entry.project = true;
 			entry.installed = false;
-			entry.pushable = false;
 			entry.local = false;
 			entry.note = project.dir ? `本地项目 · 未安装 · ${path.basename(project.dir)}` : "关联仓库 · 未安装";
 			added.add(slug.toLowerCase());
@@ -883,8 +871,6 @@ async function describeMine(settings, profile, catalog, index, seen) {
 				newComments: 0,
 				catalog: null,
 				note: project.dir ? `本地项目 · 未关联仓库 · ${path.basename(project.dir)}` : "本地项目 · 未关联仓库",
-				market: marketMeta(manifest),
-				pushable: false,
 				submission: { state: "none", pr: null, url: null, at: null },
 			});
 		}
@@ -978,8 +964,6 @@ async function mineEntry(settings, slugOverride, plugin, catalog, index, seen) {
 	}
 	// 有仓库但目录里查不到 —— 市场还没收录，值得提醒一句
 	entry.inCatalog = Boolean(catalogRow);
-	entry.market = marketMeta(plugin?.manifest);
-	entry.pushable = Boolean(plugin?.dir);
 	entry.submission = await submissionOf(settings, entry.repo, entry.inCatalog);
 	return entry;
 }
@@ -1198,54 +1182,6 @@ function createService(settings) {
 	return { summary, cached: () => memory };
 }
 
-/* ------------------------------------------------------------------ market */
-
-// 把本地开发中的插件投到市场目录：跑 bin/release.mjs（建库 → 提交 → 图标 → 投稿 PR）
-async function pushToMarket(settings, service, name) {
-	const profile = await readProfile(settings);
-	const plugin = profile.plugins.find((row) => row.name === name);
-	if (!plugin) return errorPayload("not_found", `profile 里没有插件 ${name}`);
-	if (!plugin.dir) return errorPayload("publish_invalid", `找不到 ${name} 的本地目录，无法投稿`);
-	if (!fs.existsSync(plugin.dir)) return errorPayload("publish_invalid", `目录不存在：${plugin.dir}`);
-	const meta = marketMeta(plugin.manifest);
-	// 描述来源：优先 package.json 的 dsh.market.en，其次仓库的英文简介
-	let en = meta.en;
-	if (!en && plugin.repoSlug) {
-		const info = await ghOptional(settings, `/repos/${plugin.repoSlug}`);
-		en = String(info?.description || "").trim();
-	}
-	if (!en) return errorPayload("publish_invalid", "没有可用的市场描述：在 package.json 的 dsh.market.en 写一句英文，或给仓库补一句英文简介");
-	// 已收录的条目要改原来的 yml（仓库改过名时文件还是旧名），不能按新名另建一条
-	const catalog = await loadCatalog(settings);
-	const listing = await findListing(settings, catalog, catalogIndex(catalog), plugin.repoSlug || "");
-	const repo = listing
-		? listing.repo.split("/")[1]
-		: plugin.repoSlug
-			? plugin.repoSlug.split("/")[1]
-			: String(plugin.manifest?.name || name).replace(/^@[^/]+\//, "");
-	const category = meta.category || listing?.category || "tools";
-	const args = ["--dir", plugin.dir, "--repo", repo, "--category", category, "--en", en];
-	if (meta.zh) args.push("--zh", meta.zh);
-	if (plugin.repoSlug) args.push("--url", `https://github.com/${plugin.repoSlug}`);
-	// github: 装的是 node_modules 快照，只投目录条目，别拿它覆盖仓库里的源码树
-	if (!/^link:/i.test(plugin.spec)) args.push("--no-publish");
-	const icon = path.join(plugin.dir, "assets", "icon-180.png");
-	if (fs.existsSync(icon)) args.push("--icon-file", icon);
-	const result = await release(plugin.dir, args, { token: localToken(settings) });
-	// 新开 PR 与「PR 已存在」两种输出都带同一个链接，直接按 URL 抓
-	const match = /https:\/\/github\.com\/awesome-dsh-plugin\/awesome-dsh-plugin\/pull\/\d+/.exec(result.output);
-	service.summary({ force: true }).catch(() => null);
-	const base = {
-		repo: `${repo}（category ${category}）`,
-		pr: match ? match[0] : null,
-		output: result.output.split("\n").slice(-6).join("\n"),
-	};
-	if (result.ok) return { ok: true, ...base, error: null };
-	// A timed-out/killed child may already have created the branch/release/PR.
-	// Return a retryable "unknown outcome" instead of a definite failure.
-	return { ...releaseError(result), ...base };
-}
-
 /* ------------------------------------------------------------------ digest */
 
 function digest(report, limit = 5) {
@@ -1304,7 +1240,6 @@ export function apply(ctx, config) {
 	trustSystemCertificates();
 	const settings = readConfig(config);
 	const service = createService(settings);
-	const publishGate = createPublishGate();
 
 	ctx.effect(() => {
 		let stopped = false;
@@ -1398,58 +1333,6 @@ export function apply(ctx, config) {
 							if (error?.code === "bad_request" || error?.code === "not_found") {
 								return jsonResponse(errorPayload(error.code, error.message), error.code === "not_found" ? 404 : 400);
 							}
-							const failure = errorFromException(error);
-							return jsonResponse(failure.body, failure.status);
-						}
-					},
-				}),
-			);
-			disposers.push(
-				connection.fetch.register({
-					path: "/api/plugin-radar/publish",
-					methods: ["POST"],
-					requestBody: "buffered",
-					fetch: async (request) => {
-						let body = null;
-						try {
-							body = await request.json();
-						} catch {
-							return jsonResponse(errorPayload("bad_request", "Request body must be valid JSON"), 400);
-						}
-						const name = typeof body?.name === "string" ? body.name.trim() : "";
-						if (!name) return jsonResponse(errorPayload("bad_request", "Missing plugin name"), 400);
-						const idempotencyKey = typeof body?.idempotencyKey === "string" ? body.idempotencyKey.trim().slice(0, 200) : "";
-						try {
-							const outcome = await publishGate.run(name, idempotencyKey, () => pushToMarket(settings, service, name));
-							if (outcome.state === "conflict") {
-								if (outcome.reason === "key_reuse") {
-									return jsonResponse(
-										errorPayload("idempotency_conflict", "This idempotency key already belongs to a different submission", { retryable: false }),
-										409,
-									);
-								}
-								return jsonResponse(
-									errorPayload("publish_in_progress", `A submission for ${name} is already in progress`, {
-										retryable: true,
-										retryAfter: outcome.retryAfter,
-									}),
-									409,
-									{ "retry-after": String(outcome.retryAfter || 5) },
-								);
-							}
-							const result = outcome.value;
-							if (result && result.ok) return jsonResponse(result, 200);
-							const code = result && result.code ? result.code : "publish_failed";
-							const status = code === "not_found" ? 404 : code === "publish_invalid" ? 422 : code === "publish_failed" ? 502 : code === "timeout" ? 504 : 400;
-							const payload = {
-								...(result || {}),
-								...errorPayload(code, (result && (result.message || result.error)) || "Submission failed", {
-									retryable: result?.retryable === true,
-									retryAfter: result?.retryAfter,
-								}),
-							};
-							return jsonResponse(payload, status);
-						} catch (error) {
 							const failure = errorFromException(error);
 							return jsonResponse(failure.body, failure.status);
 						}
